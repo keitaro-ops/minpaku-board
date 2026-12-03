@@ -111,6 +111,39 @@ export async function runSync() {
     }
   });
 
+  // ブロック使用履歴の恒久保存（追記のみ・消さない）。
+  // 目的: オーナー使用ブロック等は iCal から落ちたり掃除で消えると履歴が残らないため、
+  //       同期で“見えた”ブロックを毎回 block_history に記録して永続化する。
+  // 既存の reservations の挙動には一切影響しない純粋な追加。
+  try {
+    await sql`create table if not exists block_history (
+      property_name text not null, platform text not null,
+      check_in date not null, check_out date not null,
+      nights int, summary text,
+      first_seen timestamptz not null default now(),
+      last_seen timestamptz not null default now(),
+      primary key (property_name, platform, check_in, check_out))`;
+    const blocks = merged.filter((r) => r.type === "block" && okProps.includes(r.propertyName));
+    if (blocks.length) {
+      const payload = blocks.map((r) => ({
+        property_name: r.propertyName, platform: r.platform,
+        check_in: r.checkIn.toISOString().slice(0, 10),
+        check_out: r.checkOut.toISOString().slice(0, 10),
+        nights: r.nights, summary: r.summary || null,
+      }));
+      await sql`insert into block_history ${sql(payload)}
+        on conflict (property_name, platform, check_in, check_out)
+        do update set last_seen = now(), nights = excluded.nights, summary = excluded.summary`;
+    }
+    // 取得成功した物件の現存ブロックも取りこぼさずシード（初回や、過去に取り込めていない分を補完）
+    if (okProps.length) {
+      await sql`insert into block_history (property_name, platform, check_in, check_out, nights, summary)
+        select property_name, platform, check_in, check_out, nights, summary
+        from reservations where type = 'block' and property_name in ${sql(okProps)}
+        on conflict (property_name, platform, check_in, check_out) do nothing`;
+    }
+  } catch (e) { errors.push({ feed: "block_history", error: String(e.message || e) }); }
+
   // キャンセル等で予約が消えた🚗を外す。
   // iCalの一時的な欠落で消さないよう、「予約が見えない状態が1時間以上続いた」ものだけ削除する。
   let parkingRemoved = 0;

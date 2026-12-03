@@ -19,7 +19,7 @@ const inSeries = async (fns) => { const out = []; for (const f of fns) out.push(
 export async function GET() {
   try {
     const sql = db();
-    const [resv, ov, ci, cl, sp, rd, mm, gc, cf, gman, pk, pmsg] = await inSeries([
+    const [resv, ov, ci, cl, sp, rd, mm, gc, cf, gman, pk, pmsg, bh] = await inSeries([
       () => sql`select property_name, area, platform, type,
                  to_char(check_in,'YYYY-MM-DD') as check_in,
                  to_char(check_out,'YYYY-MM-DD') as check_out,
@@ -36,6 +36,10 @@ export async function GET() {
       () => sql`select property_name, to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out, parking from parking_status`.catch(() => []),
       () => sql`select message_id, property_name, to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out, intent, text, thread_url
           from parking_messages order by sent_at`.catch(() => []),
+      // 過去のブロック使用履歴（恒久保存）。予約に残っていない分もボードに表示するため。
+      () => sql`select property_name, area, platform,
+                 to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out, nights, summary
+                 from block_history where check_out < current_date`.catch(() => []),
     ]);
 
     const gcM = new Map(gc.map((x) => [x.res_code, x]));
@@ -96,6 +100,24 @@ export async function GET() {
           split_co: isSeg ? r.check_out : null,
         });
       }
+    }
+    // 過去のブロック使用履歴を補完（予約テーブルに残っていない分だけ）。
+    // 既存の予約/ブロックと同一(物件+IN+OUT)は重複表示しない。ブロックとして薄く表示できるよう history:true を付与。
+    const resvKeys = new Set(resv.map((r) => key(r.property_name, r.check_in, r.check_out)));
+    for (const b of bh || []) {
+      const k = key(b.property_name, b.check_in, b.check_out);
+      if (resvKeys.has(k)) continue;
+      resvKeys.add(k);
+      out.push({
+        property_name: b.property_name, area: b.area || "", platform: b.platform,
+        type: "block",
+        check_in: b.check_in, check_out: b.check_out, nights: b.nights || nights(b.check_in, b.check_out),
+        res_code: null, res_url: null,
+        info_submitted: false, ready: false, parking: false, parking_contact: null,
+        memo: "", adults: null, children: null, guest_name: "",
+        changed: false, cleaning_status: "unrequested", cleaning_memo: "",
+        split_ci: null, split_co: null, history: true,
+      });
     }
     out.sort((a, b) => a.property_name.localeCompare(b.property_name) || a.check_in.localeCompare(b.check_in));
     return NextResponse.json({ reservations: out });

@@ -242,3 +242,17 @@ insert into billers (name, sort_order)
 
 -- 物件ごとの請求先（1物件1つ）。property_notes に biller_id を追加。
 alter table property_notes add column if not exists biller_id bigint;
+
+-- ブロック使用履歴（恒久保存・追記のみ／同期で見えたブロックを記録）
+-- オーナー使用ブロック等が iCal から落ちたり掃除で消えても履歴を残すため。消さない。
+create table if not exists block_history (
+  property_name text not null,
+  platform text not null,
+  check_in date not null,
+  check_out date not null,
+  nights int,
+  summary text,
+  first_seen timestamptz not null default now(),
+  last_seen timestamptz not null default now(),
+  primary key (property_name, platform, check_in, check_out)
+);
