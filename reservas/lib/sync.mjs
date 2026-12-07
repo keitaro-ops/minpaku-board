@@ -144,6 +144,61 @@ export async function runSync() {
     }
   } catch (e) { errors.push({ feed: "block_history", error: String(e.message || e) }); }
 
+  // --- Airbnbキャンセル記録 ---
+  // 前回まであって今回のiCalから消えたAirbnb予約（区分=予約）を、削除せず status='cancelled' として残す。
+  // 民泊実績表のキャンセル率算出用。誤検知防止:
+  //  - フィード取得に失敗した物件は判定しない（okAirbnb）。
+  //  - res_code をキーにするので、同一予約で日程だけ変わったものは last_seen 更新＝キャンセルにしない。
+  //  - チェックアウト日が過ぎて自然に消えたもの（check_out < 今日）は対象外。
+  //  - 予約ごとの first_seen_at（最初に見えた日時＝リードタイム用）を保持。
+  try {
+    await sql`create table if not exists reservation_seen (
+      platform text not null, res_code text not null,
+      property_name text not null, area text,
+      check_in date not null, check_out date not null, nights int,
+      first_seen_at timestamptz not null default now(),
+      last_seen_at timestamptz not null default now(),
+      status text not null default 'active',
+      cancelled_detected_at timestamptz,
+      primary key (platform, res_code))`;
+
+    const okAirbnb = [...new Set(feeds.filter((f) => f.platform === "airbnb").map((f) => f.propertyName))];
+    // 今回のAirbnb予約(res_codeあり)。重複res_codeは1件に寄せる（同一文で二重更新を避ける）。
+    const byCode = new Map();
+    for (const r of merged) {
+      if (r.platform === "airbnb" && r.type === "booking" && r.resCode) byCode.set(r.resCode, r);
+    }
+    const curList = [...byCode.values()];
+    const curCodes = new Set(byCode.keys());
+
+    if (curList.length) {
+      const payload = curList.map((r) => ({
+        platform: "airbnb", res_code: r.resCode, property_name: r.propertyName, area: r.area || "",
+        check_in: r.checkIn.toISOString().slice(0, 10), check_out: r.checkOut.toISOString().slice(0, 10), nights: r.nights,
+      }));
+      // 既存は last_seen 更新・日程更新・復活時は active に戻す。first_seen_at は保持（更新しない）。
+      await sql`insert into reservation_seen ${sql(payload)}
+        on conflict (platform, res_code) do update set
+          last_seen_at = now(), property_name = excluded.property_name, area = excluded.area,
+          check_in = excluded.check_in, check_out = excluded.check_out, nights = excluded.nights,
+          status = 'active', cancelled_detected_at = null`;
+    }
+
+    // キャンセル判定：Airbnb取得成功物件の active 行のうち、今回 res_code が見えず、check_out >= 今日のもの。
+    if (okAirbnb.length) {
+      const openRows = await sql`
+        select res_code from reservation_seen
+        where platform = 'airbnb' and status = 'active'
+          and property_name in ${sql(okAirbnb)}
+          and check_out >= ${today}::date`;
+      const gone = openRows.map((x) => x.res_code).filter((c) => !curCodes.has(c));
+      if (gone.length) {
+        await sql`update reservation_seen set status = 'cancelled', cancelled_detected_at = now()
+          where platform = 'airbnb' and res_code in ${sql(gone)}`;
+      }
+    }
+  } catch (e) { errors.push({ feed: "airbnb_cancellations", error: String(e.message || e) }); }
+
   // キャンセル等で予約が消えた🚗を外す。
   // iCalの一時的な欠落で消さないよう、「予約が見えない状態が1時間以上続いた」ものだけ削除する。
   let parkingRemoved = 0;

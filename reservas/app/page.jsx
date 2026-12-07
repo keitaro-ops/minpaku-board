@@ -122,6 +122,7 @@ export default function Dashboard() {
   useEffect(() => { if (calProp) LS.set("calProp", calProp); }, [calProp]);
   const [plat, setPlat] = useState({ airbnb: true, booking: true });
   const [showBlocks, setShowBlocks] = useState(true);
+  const [showCancelled, setShowCancelled] = useState(false);
   const [needInfoOnly, setNeedInfoOnly] = useState(false);
   const [alertOnly, setAlertOnly] = useState(false);
   const [pendingOnly, setPendingOnly] = useState(false);
@@ -506,6 +507,7 @@ export default function Dashboard() {
     return data.filter((r) => {
       if (!plat[r.platform]) return false;
       if (r.type === "block" && !showBlocks) return false;
+      if (r.type === "cancelled" && !showCancelled) return false;
       if (viewerHidden.has(r.property_name)) return false;
       if (needInfoOnly && (r.type !== "booking" || r.info_submitted)) return false;
       if (alertOnly && !isAlert(r)) return false;
@@ -513,7 +515,7 @@ export default function Dashboard() {
       if (!matchQ(r.property_name, s)) return false;
       return true;
     });
-  }, [data, plat, showBlocks, needInfoOnly, alertOnly, changedOnly, q, today, alertLimit, viewerHidden, propSearch]);
+  }, [data, plat, showBlocks, showCancelled, needInfoOnly, alertOnly, changedOnly, q, today, alertLimit, viewerHidden, propSearch]);
 
   const stats = useMemo(() => {
     const mStart = new Date(today.getFullYear(), today.getMonth(), 1);
@@ -633,6 +635,7 @@ export default function Dashboard() {
           {!isCleaning && (
           <FilterGroup title="表示">
             <label className="flt"><input type="checkbox" checked={showBlocks} onChange={() => setShowBlocks((v) => !v)} />ブロックも表示</label>
+            <label className="flt"><input type="checkbox" checked={showCancelled} onChange={() => setShowCancelled((v) => !v)} />キャンセルも表示</label>
             <label className="flt"><input type="checkbox" checked={needInfoOnly} onChange={() => setNeedInfoOnly((v) => !v)} />事前情報 未提出のみ</label>
           </FilterGroup>
           )}
@@ -758,7 +761,7 @@ export default function Dashboard() {
               onAddCleaning={canCleanEdit ? ((pn, date) => setCleanSel({ property_name: pn, date, kind: "inhouse", memo: "" })) : null}
               onEditCleaning={canCleanEdit ? ((c) => setCleanSel({ ...c })) : null} />
           ) : (
-            <ListView rows={listRows} sort={sort} onSort={toggleSort} onSel={tapEnabled ? setSel : null} />
+            <ListView rows={listRows} allRows={data} sort={sort} onSort={toggleSort} onSel={tapEnabled ? setSel : null} />
           )}
         </main>
       </div>
@@ -874,6 +877,17 @@ function Timeline({ days, props, rows, today, onSel, tagsOf, dragName, onDrop, c
                       const width = r.nights * dayW - 6;
                       const pf = PLATFORMS[r.platform] || PLATFORMS.airbnb;
                       const block = r.type === "block";
+                      const cancelled = r.type === "cancelled";
+                      if (cancelled) {
+                        return (
+                          <button key={r.id} className="bar cancelled"
+                            style={{ left, width, top: 6, height: ROW_H - 20, background: "repeating-linear-gradient(45deg,#FBEAEA,#FBEAEA 6px,#F5DADA 6px,#F5DADA 12px)", borderColor: "#E3B3B3", cursor: onSel ? "pointer" : "default" }}
+                            onClick={() => onSel && onSel(r)}
+                            title={`${p.name} ${fmtMD(r.ci)}〜${fmtMD(r.co)}（${r.nights}泊）／キャンセル`}>
+                            <span className="bar-lbl" style={{ color: "#A14242", textDecoration: "line-through" }}>キャンセル</span>
+                          </button>
+                        );
+                      }
                       return (
                         <button key={r.id} className={"bar" + (block ? " block" : "")}
                           style={{ left, width, top: 6, height: ROW_H - 20, background: block ? "transparent" : pf.bar, borderColor: block ? "#B6BECB" : pf.bar, cursor: onSel ? "pointer" : "default" }}
@@ -921,10 +935,31 @@ function Timeline({ days, props, rows, today, onSel, tagsOf, dragName, onDrop, c
   );
 }
 
-function ListView({ rows, sort, onSort, onSel }) {
+const KUBUN = (t) => t === "booking" ? "予約" : t === "cancelled" ? "キャンセル" : "ブロック";
+function downloadCancelCsv(allRows) {
+  const cx = (allRows || []).filter((r) => r.type === "cancelled");
+  const esc = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const head = ["物件", "サイト", "区分", "予約コード", "IN", "OUT", "泊数", "first_seen_at", "cancelled_detected_at"];
+  const lines = [head.join(",")];
+  for (const r of cx) {
+    lines.push([r.property_name, (PLATFORMS[r.platform] || {}).label || r.platform, "キャンセル",
+      r.res_code || "", isoDate(r.ci), isoDate(r.co), r.nights, r.first_seen_at || "", r.cancelled_detected_at || ""].map(esc).join(","));
+  }
+  const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `cancellations_${isoDate(startOfDay(new Date()))}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+function ListView({ rows, allRows, sort, onSort, onSel }) {
   const cols = [["property_name", "物件"], ["check_in", "IN"], ["check_out", "OUT"], ["nights", "泊"], ["platform", "サイト"], ["type", "区分"], ["info_submitted", "事前情報"], ["res_code", "予約コード"]];
+  const cancelCount = (allRows || []).filter((r) => r.type === "cancelled").length;
   return (
     <div className="lst-wrap">
+      <div className="lst-bar">
+        <button className="ghost" onClick={() => downloadCancelCsv(allRows)} disabled={!cancelCount}
+          title="キャンセル一覧をCSVでダウンロード（民泊実績表の取り込み用）">キャンセルCSV（{cancelCount}件）</button>
+      </div>
       <table className="lst">
         <thead><tr>{cols.map(([k, l]) => (
           <th key={k} onClick={() => onSort(k)} className={sort.key === k ? "srt" : ""}>{l}{sort.key === k ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</th>
@@ -933,13 +968,13 @@ function ListView({ rows, sort, onSort, onSel }) {
           {rows.map((r) => {
             const pf = PLATFORMS[r.platform] || PLATFORMS.airbnb;
             return (
-              <tr key={r.id} className={r.type === "block" ? "blk" : ""} style={{ cursor: onSel ? "pointer" : "default" }} onClick={() => onSel && onSel(r)}>
+              <tr key={r.id} className={r.type === "block" ? "blk" : r.type === "cancelled" ? "cxl" : ""} style={{ cursor: onSel ? "pointer" : "default" }} onClick={() => onSel && onSel(r)}>
                 <td className="strong">{r.property_name}</td>
                 <td className="mono">{fmtMD(r.ci)}({WD[r.ci.getDay()]})</td>
                 <td className="mono">{fmtMD(r.co)}({WD[r.co.getDay()]})</td>
                 <td className="mono">{r.nights}</td>
                 <td><span className="tag" style={{ background: pf.bar }}>{pf.label}</span></td>
-                <td>{r.type === "booking" ? "予約" : <span className="muted">ブロック</span>}</td>
+                <td>{r.type === "booking" ? "予約" : <span className="muted">{KUBUN(r.type)}</span>}</td>
                 <td>{r.type !== "booking" ? <span className="muted">—</span> : r.info_submitted ? <span className="ok">済</span> : <span className="need">未</span>}</td>
                 <td className="mono muted">{r.res_code || "—"}</td>
               </tr>
@@ -1041,6 +1076,7 @@ function MonthGridGroup({ y, m, gres, colorOf, order, onSel, todayStr }) {
   function bandsOf(week) {
     const raw = [];
     gres.forEach((r) => {
+      if (r.type === "cancelled") return;   // カレンダーではキャンセルは表示しない（タイムライン/リスト用）
       let s = -1, e = -1;
       for (let c = 0; c < 7; c++) {
         const d = week[c]; if (!d) continue;
@@ -1125,6 +1161,7 @@ function MonthGrid({ y, m, resv, cleans, checkSet, onSel, onAddCleaning, onEditC
   function bandsOf(week) {
     const out = [];
     resv.forEach((r) => {
+      if (r.type === "cancelled") return;   // カレンダーではキャンセルは表示しない（タイムライン/リスト用）
       let s = -1, e = -1;
       for (let c = 0; c < 7; c++) {
         const d = week[c]; if (!d) continue;
@@ -1751,6 +1788,8 @@ h1,h2 { font-family:'Space Grotesk',sans-serif; margin:0; }
 .lst tr { cursor:pointer; }
 .lst tbody tr:hover { background:#F7F9FB; }
 .lst tr.blk td { opacity:.5; }
+.lst tr.cxl td { opacity:.6; color:#A14242; text-decoration:line-through; text-decoration-color:#D8A5A5; }
+.lst-bar { display:flex; justify-content:flex-end; padding:8px 10px; border-bottom:1px solid #F1F3F6; }
 .lst .strong { font-weight:600; }
 .lst .muted { color:#98A2B3; }
 .lst .ok { color:#2F7D4E; }

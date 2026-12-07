@@ -256,3 +256,20 @@ create table if not exists block_history (
   last_seen timestamptz not null default now(),
   primary key (property_name, platform, check_in, check_out)
 );
+
+-- Airbnbキャンセル記録（iCalから消えた予約を status=cancelled として残す）
+-- 民泊実績表のキャンセル率算出用。res_code をキーに first_seen/last_seen と状態を保持。
+create table if not exists reservation_seen (
+  platform text not null,
+  res_code text not null,
+  property_name text not null,
+  area text,
+  check_in date not null,
+  check_out date not null,
+  nights int,
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  status text not null default 'active',   -- 'active' | 'cancelled'
+  cancelled_detected_at timestamptz,
+  primary key (platform, res_code)
+);

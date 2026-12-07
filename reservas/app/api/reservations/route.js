@@ -19,7 +19,7 @@ const inSeries = async (fns) => { const out = []; for (const f of fns) out.push(
 export async function GET() {
   try {
     const sql = db();
-    const [resv, ov, ci, cl, sp, rd, mm, gc, cf, gman, pk, pmsg, bh] = await inSeries([
+    const [resv, ov, ci, cl, sp, rd, mm, gc, cf, gman, pk, pmsg, bh, cx] = await inSeries([
       () => sql`select property_name, area, platform, type,
                  to_char(check_in,'YYYY-MM-DD') as check_in,
                  to_char(check_out,'YYYY-MM-DD') as check_out,
@@ -40,6 +40,11 @@ export async function GET() {
       () => sql`select property_name, area, platform,
                  to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out, nights, summary
                  from block_history where check_out < current_date`.catch(() => []),
+      // Airbnbキャンセル（iCalから消えた予約）。区分「キャンセル」として表示するため。
+      () => sql`select property_name, area, platform, res_code,
+                 to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out, nights,
+                 first_seen_at, cancelled_detected_at
+                 from reservation_seen where status = 'cancelled'`.catch(() => []),
     ]);
 
     const gcM = new Map(gc.map((x) => [x.res_code, x]));
@@ -117,6 +122,22 @@ export async function GET() {
         memo: "", adults: null, children: null, guest_name: "",
         changed: false, cleaning_status: "unrequested", cleaning_memo: "",
         split_ci: null, split_co: null, history: true,
+      });
+    }
+    // Airbnbキャンセルを区分「キャンセル」として合流（今も生きている予約コードは除外）。
+    const liveCodes = new Set(resv.filter((r) => r.res_code).map((r) => r.res_code));
+    for (const c of cx || []) {
+      if (c.res_code && liveCodes.has(c.res_code)) continue;
+      out.push({
+        property_name: c.property_name, area: c.area || "", platform: c.platform,
+        type: "cancelled",
+        check_in: c.check_in, check_out: c.check_out, nights: c.nights || nights(c.check_in, c.check_out),
+        res_code: c.res_code || null, res_url: null,
+        info_submitted: false, ready: false, parking: false, parking_contact: null,
+        memo: "", adults: null, children: null, guest_name: "",
+        changed: false, cleaning_status: "unrequested", cleaning_memo: "",
+        split_ci: null, split_co: null,
+        first_seen_at: c.first_seen_at || null, cancelled_detected_at: c.cancelled_detected_at || null,
       });
     }
     out.sort((a, b) => a.property_name.localeCompare(b.property_name) || a.check_in.localeCompare(b.check_in));
