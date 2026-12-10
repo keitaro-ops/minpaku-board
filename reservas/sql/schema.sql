@@ -73,6 +73,8 @@ create table if not exists cleanings (
   created_at    timestamptz not null default now()
 );
 create index if not exists idx_cleanings on cleanings (property_name, date);
+-- 清掃は1日1回。(物件名, 日付) を一意にして重複登録を防ぐ。POSTは既存があれば更新。
+create unique index if not exists uq_cleanings_prop_date on cleanings (property_name, date);
 
 -- 全員共通の表示設定（タグ・割当・並び順）。1行だけ使う（id=1）。
 create table if not exists board_settings (

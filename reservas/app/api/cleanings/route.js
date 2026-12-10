@@ -39,9 +39,23 @@ export async function POST(req) {
   // 業者が入れたものは「申請中」。管理者・運用者は既定で「承認済み」（status指定も可）。
   let status = role === "cleanlead" ? "pending" : (b.status === "pending" ? "pending" : "approved");
   const sql = db();
+  // 清掃は1日1回。その物件・その日に既に清掃があれば、2件目を作らず既存を更新する（重複防止）。
+  const [existing] = await sql`select id, status from cleanings where property_name = ${b.property_name} and date = ${b.date}`;
+  if (existing) {
+    if (role === "cleanlead" && existing.status === "approved")
+      return NextResponse.json({ error: "その日は既に清掃が登録（承認済み）です。管理者・運用者に依頼してください" }, { status: 403 });
+    const [row] = await sql`
+      update cleanings set kind = ${kind}, memo = ${(b.memo || "").slice(0, 300)}, vendor_id = ${vendorId}, status = ${status}
+      where id = ${existing.id}
+      returning id, property_name, to_char(date,'YYYY-MM-DD') as date, kind, memo, vendor_id, status`;
+    return NextResponse.json({ cleaning: row, merged: true });
+  }
+  // (property_name, date) にユニーク制約あり。同時送信の競合時も on conflict で既存を更新し重複を作らない。
   const [row] = await sql`
     insert into cleanings (property_name, date, kind, memo, vendor_id, status)
     values (${b.property_name}, ${b.date}, ${kind}, ${(b.memo || "").slice(0, 300)}, ${vendorId}, ${status})
+    on conflict (property_name, date) do update set
+      kind = excluded.kind, memo = excluded.memo, vendor_id = excluded.vendor_id, status = excluded.status
     returning id, property_name, to_char(date,'YYYY-MM-DD') as date, kind, memo, vendor_id, status`;
   return NextResponse.json({ cleaning: row });
 }
