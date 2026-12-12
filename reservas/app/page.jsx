@@ -467,14 +467,14 @@ export default function Dashboard() {
     const m = new Map();
     for (const p of baseProps) {
       const tnames = (propTags[p.name] || []).map((id) => (tags.find((t) => t.id === id) || {}).name || "").join(" ");
-      m.set(p.name, `${p.name} ${p.area || ""} ${tnames}`.toLowerCase());
+      m.set(p.name, normKana(`${p.name} ${p.area || ""} ${tnames}`));
     }
     return m;
   }, [baseProps, propTags, tags]);
-  const matchQ = (name, s) => !s || (propSearch.get(name) || name.toLowerCase()).includes(s);
+  const matchQ = (name, s) => !s || (propSearch.get(name) || normKana(name)).includes(s);
 
   const props = useMemo(() => {
-    const s = q.trim().toLowerCase();
+    const s = normKana(q.trim());
     let list = baseProps.filter((p) => !viewerHidden.has(p.name) && matchQ(p.name, s));
     // 保存済みの順序を適用（未登録の新物件は末尾）
     const pos = (n) => { const i = order.indexOf(n); return i === -1 ? 1e9 : i; };
@@ -503,7 +503,7 @@ export default function Dashboard() {
 
   const filtered = useMemo(() => {
     if (!data) return [];
-    const s = q.trim().toLowerCase();
+    const s = normKana(q.trim());
     return data.filter((r) => {
       if (!plat[r.platform]) return false;
       if (r.type === "block" && !showBlocks) return false;
@@ -726,9 +726,10 @@ export default function Dashboard() {
             {view === "calendar" && (
               <div className="nav cal-nav">
                 {isMobile ? (
-                  <RoomPicker value={calPropEff} onChange={setCalProp}
+                  <RoomPicker value={calPropEff} onChange={(v) => { setQ(""); setCalProp(v); }}
+                    searchTerm={q.trim()} onSearch={setQ}
                     options={[
-                      ...props.map((p) => ({ value: p.name, label: p.name, text: propSearch.get(p.name) || p.name })),
+                      ...baseProps.filter((p) => !viewerHidden.has(p.name)).sort((a, b) => { const pa = order.indexOf(a.name), pb = order.indexOf(b.name); return (pa === -1 ? 1e9 : pa) - (pb === -1 ? 1e9 : pb) || a.name.localeCompare(b.name); }).map((p) => ({ value: p.name, label: p.name, text: propSearch.get(p.name) || p.name, room: true })),
                       ...tags.map((t) => ({ value: "g:" + t.id, label: `◆ ${t.name}（まとめて表示）`, text: t.name })),
                     ]} />
                 ) : (
@@ -997,27 +998,40 @@ function ListView({ rows, allRows, sort, onSort, onSel }) {
 // スマホのカレンダー用：部屋名を入力して絞り込み、候補をタップで選ぶ（PCの select は文字入力で頭出しできるが、スマホは一覧から探すしかないため）
 const normKana = (x) => String(x || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
   .replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
-function RoomPicker({ value, options, onChange }) {
+function RoomPicker({ value, options, onChange, searchTerm, onSearch }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const inputRef = useRef(null);
   const cur = options.find((o) => o.value === value);
   const n = normKana(text);
   const hits = n ? options.filter((o) => normKana(o.label).includes(n) || normKana(o.text).includes(n)) : options;
-  const pick = (o) => { onChange(o.value); setText(""); setOpen(false); if (inputRef.current) inputRef.current.blur(); };
+  const roomHits = hits.filter((o) => o.room).length;
+  const done = () => { setText(""); setOpen(false); if (inputRef.current) inputRef.current.blur(); };
+  const pick = (o) => { onChange(o.value); done(); };
+  const searchAll = () => { onSearch(text.trim()); done(); };
+  const shown = searchTerm ? `🔎 ${searchTerm}` : (cur ? cur.label : "");
   return (
     <div className="rp">
       <input ref={inputRef} className="rp-in" type="search" enterKeyHint="search"
-        placeholder={cur ? cur.label : "部屋名を入力"} value={open ? text : (cur ? cur.label : "")}
+        placeholder={shown || "部屋名を入力"} value={open ? text : shown}
         onFocus={() => { setText(""); setOpen(true); }}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && hits[0]) { e.preventDefault(); pick(hits[0]); } if (e.key === "Escape") { setOpen(false); e.target.blur(); } }} />
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); if (roomHits >= 2) searchAll(); else if (hits[0]) pick(hits[0]); }
+          if (e.key === "Escape") { setOpen(false); e.target.blur(); }
+        }} />
+      {searchTerm && !open && <button type="button" className="rp-clear" onClick={() => onSearch("")} aria-label="まとめ表示をやめる">✕</button>}
       {open && (
         <div className="rp-list">
+          {n && roomHits >= 2 && (
+            <button type="button" className="rp-opt rp-all" onMouseDown={(e) => e.preventDefault()} onClick={searchAll}>
+              🔎「{text.trim()}」に当たる{roomHits}室をまとめて表示
+            </button>
+          )}
           {hits.length === 0 ? <div className="rp-none">一致する部屋がありません</div> :
             hits.map((o) => (
-              <button key={o.value} type="button" className={"rp-opt" + (o.value === value ? " on" : "")}
+              <button key={o.value} type="button" className={"rp-opt" + (!searchTerm && o.value === value ? " on" : "")}
                 onMouseDown={(e) => e.preventDefault()} onClick={() => pick(o)}>{o.label}</button>
             ))}
         </div>
@@ -1777,11 +1791,13 @@ h1,h2 { font-family:'Space Grotesk',sans-serif; margin:0; }
 .cleanmark-lbl { font-size:9px; color:#fff; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .clean-legend { width:14px; height:9px; border-radius:3px; display:inline-block; flex:0 0 auto; }
 .rp { position:relative; flex:1 1 200px; min-width:0; }
-.rp-in { width:100%; padding:9px 11px; border:1px solid #D8DDE5; border-radius:8px; font-size:16px; font-family:inherit; background:#fff; outline:none; -webkit-appearance:none; }
+.rp-in { width:100%; padding:9px 38px 9px 11px; border:1px solid #D8DDE5; border-radius:8px; font-size:16px; font-family:inherit; background:#fff; outline:none; -webkit-appearance:none; }
 .rp-in:focus { border-color:#10151D; }
 .rp-list { position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:40; background:#fff; border:1px solid #D8DDE5; border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.15); max-height:50vh; overflow:auto; -webkit-overflow-scrolling:touch; }
 .rp-opt { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #F0F2F5; background:#fff; padding:12px 14px; font-size:14px; font-family:inherit; cursor:pointer; }
 .rp-opt.on { background:#F3F5F8; font-weight:700; }
+.rp-all { color:#0A3D91; font-weight:700; background:#F2F6FD; }
+.rp-clear { position:absolute; right:6px; top:50%; transform:translateY(-50%); border:0; background:#F0F2F5; width:28px; height:28px; border-radius:8px; font-size:13px; cursor:pointer; }
 .rp-none { padding:12px 14px; font-size:13px; color:#98A2B3; }
 .cal-sel { padding:7px 10px; border:1px solid #D8DDE5; border-radius:8px; font-size:13px; font-family:inherit; max-width:200px; background:#fff; }
 .cal { background:#fff; border:1px solid #E3E7ED; border-radius:12px; padding:14px; }
