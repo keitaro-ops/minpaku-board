@@ -724,7 +724,14 @@ export default function Dashboard() {
               </div>
             )}
             {view === "calendar" && (
-              <div className="nav">
+              <div className="nav cal-nav">
+                {isMobile ? (
+                  <RoomPicker value={calPropEff} onChange={setCalProp}
+                    options={[
+                      ...props.map((p) => ({ value: p.name, label: p.name, text: propSearch.get(p.name) || p.name })),
+                      ...tags.map((t) => ({ value: "g:" + t.id, label: `◆ ${t.name}（まとめて表示）`, text: t.name })),
+                    ]} />
+                ) : (
                 <select className="cal-sel" value={calPropEff} onChange={(e) => setCalProp(e.target.value)}>
                   <optgroup label="物件">
                     {props.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
@@ -735,6 +742,7 @@ export default function Dashboard() {
                     </optgroup>
                   )}
                 </select>
+                )}
                 <span className="nav-sep" />
                 <button onClick={() => setCalMonth(new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1))}>‹ 前月</button>
                 <button onClick={() => setCalMonth(startOfMonth(new Date()))}>今月</button>
@@ -982,6 +990,38 @@ function ListView({ rows, allRows, sort, onSort, onSel }) {
           })}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// スマホのカレンダー用：部屋名を入力して絞り込み、候補をタップで選ぶ（PCの select は文字入力で頭出しできるが、スマホは一覧から探すしかないため）
+const normKana = (x) => String(x || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
+  .replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+function RoomPicker({ value, options, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const inputRef = useRef(null);
+  const cur = options.find((o) => o.value === value);
+  const n = normKana(text);
+  const hits = n ? options.filter((o) => normKana(o.label).includes(n) || normKana(o.text).includes(n)) : options;
+  const pick = (o) => { onChange(o.value); setText(""); setOpen(false); if (inputRef.current) inputRef.current.blur(); };
+  return (
+    <div className="rp">
+      <input ref={inputRef} className="rp-in" type="search" enterKeyHint="search"
+        placeholder={cur ? cur.label : "部屋名を入力"} value={open ? text : (cur ? cur.label : "")}
+        onFocus={() => { setText(""); setOpen(true); }}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && hits[0]) { e.preventDefault(); pick(hits[0]); } if (e.key === "Escape") { setOpen(false); e.target.blur(); } }} />
+      {open && (
+        <div className="rp-list">
+          {hits.length === 0 ? <div className="rp-none">一致する部屋がありません</div> :
+            hits.map((o) => (
+              <button key={o.value} type="button" className={"rp-opt" + (o.value === value ? " on" : "")}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => pick(o)}>{o.label}</button>
+            ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1736,6 +1776,13 @@ h1,h2 { font-family:'Space Grotesk',sans-serif; margin:0; }
 .cleanmark:hover { filter:brightness(1.1); }
 .cleanmark-lbl { font-size:9px; color:#fff; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .clean-legend { width:14px; height:9px; border-radius:3px; display:inline-block; flex:0 0 auto; }
+.rp { position:relative; flex:1 1 200px; min-width:0; }
+.rp-in { width:100%; padding:9px 11px; border:1px solid #D8DDE5; border-radius:8px; font-size:16px; font-family:inherit; background:#fff; outline:none; -webkit-appearance:none; }
+.rp-in:focus { border-color:#10151D; }
+.rp-list { position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:40; background:#fff; border:1px solid #D8DDE5; border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.15); max-height:50vh; overflow:auto; -webkit-overflow-scrolling:touch; }
+.rp-opt { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #F0F2F5; background:#fff; padding:12px 14px; font-size:14px; font-family:inherit; cursor:pointer; }
+.rp-opt.on { background:#F3F5F8; font-weight:700; }
+.rp-none { padding:12px 14px; font-size:13px; color:#98A2B3; }
 .cal-sel { padding:7px 10px; border:1px solid #D8DDE5; border-radius:8px; font-size:13px; font-family:inherit; max-width:200px; background:#fff; }
 .cal { background:#fff; border:1px solid #E3E7ED; border-radius:12px; padding:14px; }
 .cal-title { font-size:15px; margin-bottom:10px; color:#344054; }
@@ -1855,5 +1902,7 @@ h1,h2 { font-family:'Space Grotesk',sans-serif; margin:0; }
   .bar-lbl { font-size:10px; }
   .grip { display:none; }
   .tl-scroll { max-height:none; overscroll-behavior:auto; }
+  .cal-nav { width:100%; flex-wrap:wrap; }
+  .cal-nav .nav-sep { display:none; }
 }
 `;
