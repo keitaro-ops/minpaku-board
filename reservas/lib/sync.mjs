@@ -8,8 +8,31 @@ import { ensureConflictTable, recordConflict, detectEmailConflicts, flushPending
 // → 滞在に入った予約は iCal から消えても実績として残る（Booking の消失対策）。
 // Booking の手動分割(splits)は読み取り時に適用され、確定済みの生データは
 // 二度と上書きされないため、分割済みの件数がそのまま固定される。
+// 同期を同時に2本走らせない（Apps Script・GitHub・画面のボタンが重なっても予約が二重に入らないように）。
+// 接続プール越しでも効くよう、advisory lock ではなく1行のテーブルで「使用中（期限つき）」を持つ。
+// 期限（3分）を過ぎた使用中は、落ちた実行の残りとみなして取り直せる。
+const LOCK_SECONDS = 180;
+async function acquireSyncLock(sql) {
+  await sql`create table if not exists sync_lock (id int primary key, locked_until timestamptz not null default 'epoch', holder text)`;
+  await sql`insert into sync_lock (id) values (1) on conflict (id) do nothing`;
+  const holder = Math.random().toString(36).slice(2);
+  const got = await sql`update sync_lock set locked_until = now() + make_interval(secs => ${LOCK_SECONDS}), holder = ${holder}
+                        where id = 1 and locked_until < now() returning holder`;
+  return got.length ? holder : null;
+}
+async function releaseSyncLock(sql, holder) {
+  try { await sql`update sync_lock set locked_until = 'epoch' where id = 1 and holder = ${holder}`; } catch {}
+}
+
 export async function runSync() {
   const sql = db();
+  const holder = await acquireSyncLock(sql);
+  if (!holder) return { skipped: "busy", message: "別の同期が実行中のため今回は見送り（予約の二重登録を防ぐため）" };
+  try { return await runSyncLocked(sql); }
+  finally { await releaseSyncLock(sql, holder); }
+}
+
+async function runSyncLocked(sql) {
   const feedRows = await sql`select * from feeds where active = true`;
 
   const feeds = [];
@@ -199,6 +222,27 @@ export async function runSync() {
     }
   } catch (e) { errors.push({ feed: "airbnb_cancellations", error: String(e.message || e) }); }
 
+  // 当日・滞在中のAirbnb予約のキャンセルをボードから外す。
+  // チェックイン <= 今日 の行は上の入れ替えの対象外（確定保持）なので、キャンセルされても残っていた。
+  // 予約コードが iCal から1時間以上見えない（reservation_seen で cancelled）＆まだチェックアウト前のものだけ消す。
+  // 一時的な iCal の欠落では消さない（1時間の猶予）。予約が戻れば次の同期で再登録される。
+  let ghostRemoved = 0;
+  try {
+    const okAirbnb2 = [...new Set(feeds.filter((f) => f.platform === "airbnb").map((f) => f.propertyName))];
+    if (okAirbnb2.length) {
+      const del = await sql`
+        delete from reservations r
+        where r.platform = 'airbnb' and r.type = 'booking'
+          and r.check_in <= ${today}::date and r.check_out > ${today}::date
+          and r.property_name in ${sql(okAirbnb2)}
+          and r.res_code is not null
+          and exists (select 1 from reservation_seen s
+                      where s.platform = 'airbnb' and s.res_code = r.res_code
+                        and s.status = 'cancelled' and s.cancelled_detected_at < now() - interval '1 hour')`;
+      ghostRemoved = del.count || 0;
+    }
+  } catch (e) { errors.push({ feed: "ghost_cleanup", error: String(e.message || e) }); }
+
   // キャンセル等で予約が消えた🚗を外す。
   // iCalの一時的な欠落で消さないよう、「予約が見えない状態が1時間以上続いた」ものだけ削除する。
   let parkingRemoved = 0;
@@ -223,7 +267,11 @@ export async function runSync() {
 
   // ダブルブッキングの可能性を検知し、新規のみ Google Chat へ通知
   let conflictsNew = 0;
-  try { conflictsNew = await runConflictDetection(sql, today); }
+  try {
+    const fl = await runConflictDetection(sql, today);
+    conflictsNew = fl.sent;
+    if (fl.failed) errors.push({ feed: "conflict_notify", error: `二重予約の通知 ${fl.failed}件が送れず（次の同期で再送）: ${fl.failedProps.join(", ")}` });
+  }
   catch (e) { errors.push({ feed: "conflict_detect", error: String(e.message || e) }); }
 
   // 同期ログ（異常な大量削除に後から気づけるよう記録）
@@ -233,7 +281,7 @@ export async function runSync() {
   } catch {}
 
   const [{ count }] = await sql`select count(*)::int as count from reservations`;
-  return { feeds: feedRows.length, reservations: count, updatedUpcoming: upcoming.length, parkingRemoved, conflictsNew, errors };
+  return { feeds: feedRows.length, reservations: count, updatedUpcoming: upcoming.length, parkingRemoved, ghostRemoved, conflictsNew, errors };
 }
 
 // ── ダブルブッキング検知（iCal検知 ＋ メール照合）───────────────────────────────
@@ -245,7 +293,6 @@ export async function runSync() {
 async function runConflictDetection(sql, today) {
   await ensureConflictTable(sql);
   const current = new Set();
-  let alerted = 0;
 
   // 1) iCal 検知（Airbnb↔Booking のクロスのみ・夜が重なる・重なりが今日以降）
   //    同一サイト同士(booking×booking 等)の重なりは、日程変更やキャンセルで残った
@@ -289,6 +336,5 @@ async function runConflictDetection(sql, today) {
 
   // 4) 通知可能時間帯(JST 9:00–20:00)に、未通知の“現在も有効な”衝突だけ送信。
   //    20時以降に出たものは保留され、翌9時以降の実行で送られる（夜間に自己解決したものは送らない）。
-  alerted = await flushPendingAlerts(sql, current);
-  return alerted;
+  return await flushPendingAlerts(sql, current);
 }

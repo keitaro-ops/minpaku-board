@@ -36,11 +36,15 @@ export async function alertConflictChat(sql, property_name, A, B, overlap, note)
     if (hook?.webhook_url) urls.push(hook.webhook_url);
   } catch {}
   if (process.env.OPS_CHAT_WEBHOOK) urls.push(process.env.OPS_CHAT_WEBHOOK);
+  // 送れた数を返す（0なら未送信。通知先が無い・送信失敗のどちらも0）
+  let ok = 0;
   for (const u of urls) {
     try {
-      await fetch(u, { method: "POST", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify({ text }) });
+      const res = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify({ text }) });
+      if (res.ok) ok++;
     } catch {}
   }
+  return ok;
 }
 
 // 通知可能な時間帯か（JST 9:00–20:00）。20:00以降・翌9:00前は保留し、9時以降の実行で送る。
@@ -69,22 +73,28 @@ export async function recordConflict(sql, { property_name, A, B, overlap, note }
 // currentKeys（今回の実行で現に検知されたキー集合）に含まれるものだけ送るので、
 // 夜間に出て自己解決した衝突は送られない。戻り値は送信件数。
 export async function flushPendingAlerts(sql, currentKeys) {
-  if (!isNotifyHourJST()) return 0;
+  // 戻り値 { sent, failed, failedProps }。送れなかったもの（通知先なし・送信エラー）は「未通知」のまま残し、
+  // 次の同期（通知可能時間帯）で再送する。以前は失敗しても通知済みにしていたため、通知が失われることがあった。
+  const out = { sent: 0, failed: 0, failedProps: [] };
+  if (!isNotifyHourJST()) return out;
   let pend = [];
   try {
     pend = await sql`select conflict_key, property_name, detail from booking_conflicts where resolved = false and notified_chat = false`;
-  } catch { return 0; }
-  let sent = 0;
+  } catch { return out; }
   for (const row of pend) {
     if (currentKeys && !currentKeys.has(row.conflict_key)) continue;
     let d = {};
     try { d = JSON.parse(row.detail || "{}"); } catch {}
     if (!d.a || !d.b || !d.overlap) continue;
-    await alertConflictChat(sql, row.property_name, d.a, d.b, d.overlap, d.note || "");
-    await sql`update booking_conflicts set notified_chat = true, detected_at = now() where conflict_key = ${row.conflict_key}`;
-    sent++;
+    const ok = await alertConflictChat(sql, row.property_name, d.a, d.b, d.overlap, d.note || "");
+    if (ok > 0) {
+      await sql`update booking_conflicts set notified_chat = true, detected_at = now() where conflict_key = ${row.conflict_key}`;
+      out.sent++;
+    } else {
+      out.failed++; out.failedProps.push(row.property_name);
+    }
   }
-  return sent;
+  return out;
 }
 
 // Bookingの予約メール（email_bookings）を使って、完全同一日程を含む二重予約を割り出す。

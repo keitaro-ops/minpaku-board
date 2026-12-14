@@ -1,7 +1,7 @@
 name: iCal 定期同期
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"   # 予備。本命は Apps Script（reservas/gas/ical-sync.gs）。毎時0分は混むので外す
   workflow_dispatch: {}
 jobs:
   sync:
