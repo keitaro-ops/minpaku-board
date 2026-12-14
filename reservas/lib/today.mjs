@@ -1,0 +1,84 @@
+// 当日チェックインの一覧（朝の連絡用）。メール（minpaku@fly-arts.com）と、後で作る清掃LINEの両方の元データ。
+// ゲスト名は返さない（メール・LINEに出さないため）。人数・泊数・メモ本文・🚗・清掃の依頼状況を返す。
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const key = (n, ci, co) => `${n}|${ci}|${co}`;
+const nightsOf = (a, b) => Math.max(1, Math.round((new Date(b) - new Date(a)) / 86400000));
+export const jstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+
+export async function todayCheckins(sql, date) {
+  // クエリは1本ずつ（Supabaseのプーラー経由で並列にすると応答が返らないことがあるため。reservations と同じ流儀）
+  const resv = await sql`select property_name, platform, type, res_code,
+      to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out
+      from reservations where check_in <= ${date}::date and check_out > ${date}::date`;
+  const ov = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, type from overrides`;
+  const sp = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, boundaries from splits`;
+  const mm = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, memo from memo_status`;
+  const cl = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, status from cleaning_status`;
+  const gc = await sql`select res_code, adults, children from guest_counts`;
+  const gm = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, adults, children from guest_manual`;
+  const pk = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, parking from parking_status`.catch(() => []);
+  const [st] = await sql`select data from board_settings where id = 1`.catch(() => []);
+
+  const M = (rows, f) => new Map(rows.map((x) => [key(x.property_name, x.ci, x.co), f(x)]));
+  const ovM = M(ov, (x) => x.type), spM = M(sp, (x) => x.boundaries), mmM = M(mm, (x) => x.memo),
+        clM = M(cl, (x) => x.status), gmM = M(gm, (x) => x), pkM = M(pk, (x) => x.parking);
+  const gcM = new Map(gc.map((x) => [x.res_code, x]));
+
+  const settings = st?.data || {};
+  const noCleanIds = (settings.tags || []).filter((t) => t.name === "清掃不要").map((t) => t.id);
+  const noClean = new Set(Object.entries(settings.propTags || {})
+    .filter(([, ids]) => (ids || []).some((id) => noCleanIds.includes(id))).map(([n]) => n));
+  const order = settings.order || [];
+  const pos = (n) => { const i = order.indexOf(n); return i === -1 ? 1e9 : i; };
+
+  const out = [];
+  for (const r of resv) {
+    const type = ovM.get(key(r.property_name, r.check_in, r.check_out)) ?? r.type;
+    if (type !== "booking") continue;
+    // 連結予約の分割：当日始まりの区間を探す
+    let segs = [[r.check_in, r.check_out, false]];
+    const bnd = spM.get(key(r.property_name, r.check_in, r.check_out));
+    if (bnd) {
+      const cuts = [...new Set(String(bnd).split(",").map((s) => s.trim()))]
+        .filter((d) => DATE_RE.test(d) && d > r.check_in && d < r.check_out).sort();
+      if (cuts.length) { const p = [r.check_in, ...cuts, r.check_out]; segs = p.slice(0, -1).map((d, i) => [d, p[i + 1], true]); }
+    }
+    for (const [ci, co, isSeg] of segs) {
+      if (ci !== date) continue;
+      const k = key(r.property_name, ci, co);
+      const g = !isSeg && r.res_code ? gcM.get(r.res_code) : null;
+      const man = gmM.get(k);
+      out.push({
+        property_name: r.property_name, platform: r.platform,
+        check_in: ci, check_out: co, nights: nightsOf(ci, co),
+        adults: man ? man.adults : g ? g.adults : null,
+        children: man ? man.children : g ? g.children : null,
+        memo: mmM.get(k) || "",
+        parking: !!pkM.get(k),
+        cleaning_status: clM.get(k) || "unrequested",   // requested=外注に依頼済み / inhouse=自社 / unrequested=未依頼
+        no_clean: noClean.has(r.property_name),
+      });
+    }
+  }
+  out.sort((a, b) => pos(a.property_name) - pos(b.property_name) || a.property_name.localeCompare(b.property_name));
+  return out;
+}
+
+const PLAT = { airbnb: "Airbnb", booking: "Booking" };
+const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+const people = (r) => r.adults == null ? "人数未取得" : `${r.adults + (r.children || 0)}名` + (r.children ? `（子${r.children}）` : "");
+
+// メール本文（清掃不要タグの物件は外す）
+export function mailText(date, rows) {
+  const list = rows.filter((r) => !r.no_clean);
+  const w = "日月火水木金土"[new Date(date + "T00:00:00Z").getUTCDay()];
+  const subject = `【本日のチェックイン】${md(date)}(${w}) ${list.length}件` + (list.some((r) => r.memo) ? `／メモあり${list.filter((r) => r.memo).length}件` : "");
+  const lines = [`${md(date)}(${w}) のチェックイン ${list.length}件（清掃不要の物件は除く）`, ""];
+  if (!list.length) lines.push("本日のチェックインはありません。");
+  for (const r of list) {
+    lines.push(`■ ${r.property_name}（${PLAT[r.platform] || r.platform}）${r.nights}泊・〜${md(r.check_out)} ${people(r)}${r.parking ? " 🚗駐車場あり" : ""}`);
+    lines.push(r.memo ? `　メモ：${r.memo}` : "　メモ：なし");
+  }
+  lines.push("", "※ 予約統合ボードの内容（自動送信）。https://minpaku-board.vercel.app/");
+  return { subject, body: lines.join("\n") };
+}
