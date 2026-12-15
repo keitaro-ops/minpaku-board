@@ -16,6 +16,8 @@ export async function todayCheckins(sql, date) {
   const cl = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, status from cleaning_status`;
   const gc = await sql`select res_code, adults, children from guest_counts`;
   const gm = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, adults, children from guest_manual`;
+  const rk = await sql`select res_code, changed, prev_adults, prev_children,
+      to_char(checked_at at time zone 'Asia/Tokyo','YYYY-MM-DD HH24:MI') as at from guest_rechecks`.catch(() => []);
   const pk = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, parking from parking_status`.catch(() => []);
   const [st] = await sql`select data from board_settings where id = 1`.catch(() => []);
   // 清掃：その予約の前の清掃（前のチェックアウト〜当日の間で一番新しいもの）と業者。外注かどうかは業者名で決める
@@ -34,6 +36,7 @@ export async function todayCheckins(sql, date) {
   const ovM = M(ov, (x) => x.type), spM = M(sp, (x) => x.boundaries), mmM = M(mm, (x) => x.memo),
         clM = M(cl, (x) => x.status), gmM = M(gm, (x) => x), pkM = M(pk, (x) => x.parking);
   const gcM = new Map(gc.map((x) => [x.res_code, x]));
+  const rkM = new Map(rk.map((x) => [x.res_code, x]));
   const prevM = new Map(prevCo.map((x) => [x.property_name, x.co]));
   // 前のチェックアウト〜当日に付いた清掃チェックのうち一番新しいもの（無ければ未完了）
   const checkFor = (name, ci) => {
@@ -85,6 +88,7 @@ export async function todayCheckins(sql, date) {
         no_clean: noClean.has(r.property_name),
         cleaning: cleaningFor(r.property_name, ci),
         cleaning_check: checkFor(r.property_name, ci),
+        recheck: !isSeg && r.res_code && r.platform === "airbnb" ? (rkM.get(r.res_code) || null) : null,
       });
     }
   }
@@ -99,20 +103,33 @@ const people = (r) => r.adults == null ? "人数未取得" : `${r.adults + (r.ch
 // メール本文（minpaku@fly-arts.com）。①本日のチェックイン（清掃不要タグの物件は外す・メモと清掃チェックの状況つき）
 // ②本日の清掃予定（自社も含む全件・業者ごと）。田村さんの指定 2026-12-15。
 const hm = (at) => at ? `${md(at.slice(0, 10))} ${at.slice(11, 16)}` : "";
+const STALE_DAYS = 14; // これより前の清掃チェックは「古いチェック」と目立たせる（田村さんの了承 2026-12-15）
+const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
 export function mailText(date, rows, cleanings = []) {
   const list = rows.filter((r) => !r.no_clean);
   const w = "日月火水木金土"[new Date(date + "T00:00:00Z").getUTCDay()];
   const memoN = list.filter((r) => r.memo).length;
   const undone = list.filter((r) => !r.cleaning_check).length;
+  const oldN = list.filter((r) => r.cleaning_check && daysBetween(r.cleaning_check.date, r.check_in) >= STALE_DAYS).length;
+  const changedN = list.filter((r) => r.recheck?.changed).length;
   const subject = `【本日のチェックイン・清掃】${md(date)}(${w}) チェックイン${list.length}件／清掃${cleanings.length}件`
-    + (memoN ? `／メモあり${memoN}件` : "") + (undone ? `／清掃チェック未完了${undone}件` : "");
+    + (memoN ? `／メモあり${memoN}件` : "") + (undone ? `／清掃チェック未完了${undone}件` : "")
+    + (oldN ? `／古い清掃チェック${oldN}件` : "") + (changedN ? `／人数変更${changedN}件` : "");
   const L = [];
   L.push(`■■ 本日のチェックイン ${list.length}件（清掃不要の物件は除く）`);
   if (!list.length) L.push("", "本日のチェックインはありません。");
   for (const r of list) {
     L.push("", `■ ${r.property_name}（${PLAT[r.platform] || r.platform}）${r.nights}泊・〜${md(r.check_out)} ${people(r)}${r.parking ? " 🚗駐車場あり" : ""}`);
+    if (r.platform === "airbnb") {
+      const k = r.recheck;
+      L.push(!k ? "　人数：前日の確認なし"
+        : k.changed ? `　人数：⚠変更あり ${people({ adults: k.prev_adults, children: k.prev_children })}→${people(r)}（前日確認 ${hm(k.at)}）`
+        : `　人数：前日確認済み・変更なし（${hm(k.at)}）`);
+    }
     const c = r.cleaning_check;
-    L.push(c ? `　清掃チェック：✓ 完了（${hm(c.at)}${c.date !== c.at.slice(0, 10) ? `・チェック日 ${md(c.date)}` : ""}）` : "　清掃チェック：✕ 未完了（送信時点）");
+    const old = c && daysBetween(c.date, r.check_in) >= STALE_DAYS;
+    L.push(c ? `　清掃チェック：✓ 完了（${hm(c.at)}${c.date !== c.at.slice(0, 10) ? `・チェック日 ${md(c.date)}` : ""}）${old ? `⚠${STALE_DAYS}日以上前のチェック` : ""}`
+      : "　清掃チェック：✕ 未完了（送信時点）");
     L.push(`　メモ：${r.memo || "なし"}`);
   }
   L.push("", "", `■■ 本日の清掃予定 ${cleanings.length}件`);
