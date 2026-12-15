@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../../lib/db.mjs";
-import { ensureLineTables, verifySignature, replyText } from "../../../../lib/line.mjs";
+import { ensureLineTables, verifySignature, replyText, fetchGroupName, targetGroupName } from "../../../../lib/line.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -23,10 +23,15 @@ export async function POST(req) {
       continue;
     }
     const isNew = (await sql`select 1 from line_groups where group_id = ${gid} and left_at is null`).length === 0;
-    await sql`insert into line_groups (group_id) values (${gid})
-      on conflict (group_id) do update set last_event_at = now(), left_at = null`;
+    const name = isNew ? await fetchGroupName(gid) : null;
+    await sql`insert into line_groups (group_id, group_name) values (${gid}, ${name})
+      on conflict (group_id) do update set last_event_at = now(), left_at = null,
+        group_name = coalesce(excluded.group_name, line_groups.group_name)`;
     if (ev.type === "join" && ev.replyToken) {
-      await replyText(ev.replyToken, "予約統合ボードの連絡用アカウントです。平日の朝に、本日のチェックイン（清掃が外注の部屋）をお知らせします。");
+      const isTarget = name && name.normalize("NFKC").replace(/\s+/g, "") === targetGroupName().normalize("NFKC").replace(/\s+/g, "");
+      await replyText(ev.replyToken, isTarget
+        ? "予約統合ボードの連絡用アカウントです。平日の朝に、本日のチェックイン（清掃が外注の部屋）をお知らせします。"
+        : "予約統合ボードの連絡用アカウントです。このグループには自動の連絡は送りません。");
     } else if (isNew) {
       // join を取り逃したグループ（Webhook設定前に招待済み）も、最初の発言で記録する。返信はしない。
     }
