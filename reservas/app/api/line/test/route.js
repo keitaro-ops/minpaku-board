@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../../lib/db.mjs";
-import { todayCheckins, lineText, jstToday } from "../../../../lib/today.mjs";
+import { todayCleanings, lineText, jstToday } from "../../../../lib/today.mjs";
 import { ensureLineTables, activeGroups, pushText } from "../../../../lib/line.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +11,7 @@ export const maxDuration = 30;
 // 平日・0件の判定はしない（テストのため）。送信の記録（line_push_log）には残さない＝本番の朝の送信には影響しない。
 async function build(date) {
   const d = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : jstToday();
-  const msg = lineText(d, await todayCheckins(db(), d));
+  const msg = lineText(d, await todayCleanings(db(), d));
   return { date: d, count: msg.count, text: "【テスト送信】\n" + msg.text };
 }
 export async function GET(req) {

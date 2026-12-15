@@ -100,18 +100,67 @@ export function mailText(date, rows) {
   return { subject, body: lines.join("\n") };
 }
 
-// 清掃のLINEグループ向けの文面（当日チェックインのうち、清掃が外注のものだけ）。ゲスト名は出さない。
+// 当日の外注清掃（清掃のLINEグループ向け。田村さんの基準 2026-12-15「今日清掃に入る分を送ってほしい」）。
+// 外注＝業者名が「自社」「自社(アルバイト)」以外（業者なしは区分 outsourced のとき）。
+// 各清掃に、当日のチェックアウトの有無と、次のチェックイン（日付・泊数・人数・🚗）を付ける。清掃と同じ日のチェックインは備考（メモの本文）も。ゲスト名は出さない。
+export async function todayCleanings(sql, date) {
+  const cls = await sql`select c.property_name, c.kind, c.memo as clean_memo, v.name as vendor_name
+      from cleanings c left join vendors v on v.id = c.vendor_id
+      where c.date = ${date}::date order by c.property_name`;
+  const list = cls.map((c) => {
+    const vendor = c.vendor_name || "";
+    const outsourced = vendor ? !vendor.startsWith("自社") : c.kind === "outsourced";
+    return { property_name: c.property_name, vendor: vendor || (c.kind === "outsourced" ? "外注" : "自社"), outsourced, clean_memo: c.clean_memo || "" };
+  }).filter((c) => c.outsourced);
+  if (!list.length) return [];
+  const names = list.map((c) => c.property_name);
+  const resv = await sql`select property_name, type, res_code, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co
+      from reservations where property_name in ${sql(names)} and check_out >= ${date}::date and check_in <= ${date}::date + 60`;
+  const ov = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, type from overrides where property_name in ${sql(names)}`;
+  const mm = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, memo from memo_status where property_name in ${sql(names)}`;
+  const gm = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, adults, children from guest_manual where property_name in ${sql(names)}`;
+  const pk = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, parking from parking_status where property_name in ${sql(names)}`.catch(() => []);
+  const codes = resv.map((r) => r.res_code).filter(Boolean);
+  const gc = codes.length ? await sql`select res_code, adults, children from guest_counts where res_code in ${sql(codes)}` : [];
+  const K = (n, ci, co) => `${n}|${ci}|${co}`;
+  const M = (rows, f) => new Map(rows.map((x) => [K(x.property_name, x.ci, x.co), f(x)]));
+  const ovM = M(ov, (x) => x.type), mmM = M(mm, (x) => x.memo), gmM = M(gm, (x) => x), pkM = M(pk, (x) => x.parking);
+  const gcM = new Map(gc.map((x) => [x.res_code, x]));
+  const bookings = resv.filter((r) => (ovM.get(K(r.property_name, r.ci, r.co)) ?? r.type) === "booking");
+  return list.map((c) => {
+    const mine = bookings.filter((r) => r.property_name === c.property_name);
+    const outToday = mine.some((r) => r.co === date);
+    const next = mine.filter((r) => r.ci >= date).sort((a, b) => a.ci.localeCompare(b.ci))[0] || null;
+    let nextIn = null;
+    if (next) {
+      const k = K(next.property_name, next.ci, next.co);
+      const man = gmM.get(k), g = next.res_code ? gcM.get(next.res_code) : null;
+      nextIn = { check_in: next.ci, check_out: next.co, nights: nightsOf(next.ci, next.co),
+        adults: man ? man.adults : g ? g.adults : null, children: man ? man.children : g ? g.children : null,
+        parking: !!pkM.get(k), memo: mmM.get(k) || "" };
+    }
+    return { ...c, out_today: outToday, next_in: nextIn };
+  }).sort((a, b) => (a.next_in?.check_in || "9999").localeCompare(b.next_in?.check_in || "9999") || a.property_name.localeCompare(b.property_name));
+}
+
+// 清掃のLINEグループ向けの文面（当日の外注清掃）。
 export function lineText(date, rows) {
-  const list = rows.filter((r) => r.cleaning && r.cleaning.outsourced);
   const w = "日月火水木金土"[new Date(date + "T00:00:00Z").getUTCDay()];
-  const lines = [`【本日のチェックイン】${md(date)}(${w}) ${list.length}件`, "（清掃が外注の部屋）"];
-  for (const r of list) {
-    lines.push("", `■ ${r.property_name}`);
-    lines.push(`IN ${md(r.check_in)} → OUT ${md(r.check_out)}（${r.nights}泊）`);
-    lines.push(`${people(r)}${r.parking ? "／🚗駐車場あり" : ""}`);
-    lines.push(`清掃：${md(r.cleaning.date)} ${r.cleaning.vendor}`);
-    lines.push(`メモ：${r.memo || "なし"}`);
+  const lines = [`【本日の清掃】${md(date)}(${w}) ${rows.length}件`];
+  for (const r of rows) {
+    lines.push("", `■ ${r.property_name}（${r.vendor}）`);
+    lines.push(r.out_today ? "本日チェックアウトあり" : "本日チェックアウトなし");
+    const n = r.next_in;
+    if (!n) { lines.push("次のチェックイン：未定"); continue; }
+    const detail = `${n.nights}泊・${people(n)}${n.parking ? "・🚗駐車場あり" : ""}`;
+    if (n.check_in === date) {
+      // 清掃と同じ日にチェックインがあるときだけ備考（予約メモの本文）を付ける（田村さんの指定 2026-12-15）
+      lines.push(`★本日チェックインあり（${detail}）`);
+      lines.push(`備考：${n.memo || "なし"}`);
+    } else {
+      lines.push(`次のチェックイン：${md(n.check_in)}（${detail}）`);
+    }
   }
   lines.push("", "※予約統合ボードからの自動送信です");
-  return { count: list.length, text: lines.join("\n") };
+  return { count: rows.length, text: lines.join("\n") };
 }

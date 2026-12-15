@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../../lib/db.mjs";
 import { okJobSecret } from "../../../../lib/secret.mjs";
-import { todayCheckins, lineText, jstToday } from "../../../../lib/today.mjs";
+import { todayCleanings, lineText, jstToday } from "../../../../lib/today.mjs";
 import { ensureLineTables, activeGroups, pushText, targetGroupName } from "../../../../lib/line.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-// 清掃のLINEグループへ、本日のチェックイン（清掃が外注の部屋・メモつき）を送る。Apps Script が平日の朝に呼ぶ。
+// 清掃のLINEグループへ、本日の外注清掃（次のチェックインとメモつき）を送る。Apps Script が平日の朝に呼ぶ。
 // ?secret=（CRON_SECRET か INBOUND_SECRET）必須。?dry=1 は送らずに文面だけ返す。?date= で日付指定（dry のときだけ）。
 // 送り先は名前が「タフト 民泊清掃」（LINE_TARGET_GROUP）のグループだけ。送るのは平日（月〜金）だけ・同じ日に同じグループへは1回だけ（line_push_log）・該当0件の日は送らない（通数の節約）。
 export async function GET(req) {
@@ -18,7 +18,7 @@ export async function GET(req) {
   const date = dry && d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : jstToday();
   const sql = db();
   try {
-    const rows = await todayCheckins(sql, date);
+    const rows = await todayCleanings(sql, date);
     const msg = lineText(date, rows);
     const dow = new Date(date + "T00:00:00Z").getUTCDay();
     if (dry) return NextResponse.json({ date, dry: true, weekday: dow >= 1 && dow <= 5, ...msg });
