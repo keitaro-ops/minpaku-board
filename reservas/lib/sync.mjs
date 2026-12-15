@@ -40,7 +40,7 @@ async function runSyncLocked(sql) {
   await Promise.all(
     feedRows.map(async (f) => {
       try {
-        const res = await fetch(f.ical_url, { headers: { "User-Agent": "minpaku-board/1.0" } });
+        const res = await fetch(f.ical_url, { cache: "no-store", headers: { "User-Agent": "minpaku-board/1.0" } });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
         feeds.push({

@@ -21,6 +21,7 @@ export async function POST(req) {
       if (hook?.webhook_url) {
         const text = `\u2705 \u3010${b.property_name}\u3011\u6e05\u6383\u5f8c\u30c1\u30a7\u30c3\u30af\u5b8c\u4e86\n\u30c1\u30a7\u30c3\u30af\u30a4\u30f3 ${fmtMD(b.check_in)} \u301c ${fmtMD(b.check_out)}`;
         await fetch(hook.webhook_url, {
+          cache: "no-store",
           method: "POST",
           headers: { "Content-Type": "application/json; charset=UTF-8" },
           body: JSON.stringify({ text }),

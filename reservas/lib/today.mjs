@@ -18,11 +18,27 @@ export async function todayCheckins(sql, date) {
   const gm = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, adults, children from guest_manual`;
   const pk = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, parking from parking_status`.catch(() => []);
   const [st] = await sql`select data from board_settings where id = 1`.catch(() => []);
+  // 清掃：その予約の前の清掃（前のチェックアウト〜当日の間で一番新しいもの）と業者。外注かどうかは業者名で決める
+  //（「自社」「自社(アルバイト)」以外の業者＝外注。業者なしは区分 kind=outsourced のときだけ外注）。
+  const cls = await sql`select c.property_name, to_char(c.date,'YYYY-MM-DD') as date, c.kind, v.name as vendor_name
+      from cleanings c left join vendors v on v.id = c.vendor_id
+      where c.date between ${date}::date - 60 and ${date}::date order by c.date`.catch(() => []);
+  const prevCo = await sql`select property_name, to_char(max(check_out),'YYYY-MM-DD') as co from reservations
+      where type = 'booking' and check_out <= ${date}::date group by property_name`.catch(() => []);
 
   const M = (rows, f) => new Map(rows.map((x) => [key(x.property_name, x.ci, x.co), f(x)]));
   const ovM = M(ov, (x) => x.type), spM = M(sp, (x) => x.boundaries), mmM = M(mm, (x) => x.memo),
         clM = M(cl, (x) => x.status), gmM = M(gm, (x) => x), pkM = M(pk, (x) => x.parking);
   const gcM = new Map(gc.map((x) => [x.res_code, x]));
+  const prevM = new Map(prevCo.map((x) => [x.property_name, x.co]));
+  const cleaningFor = (name, ci) => {
+    const from = prevM.get(name) || "0000-00-00";
+    const hit = cls.filter((c) => c.property_name === name && c.date <= ci && c.date >= from).pop();
+    if (!hit) return null;
+    const vendor = hit.vendor_name || "";
+    const outsourced = vendor ? !vendor.startsWith("自社") : hit.kind === "outsourced";
+    return { date: hit.date, vendor: vendor || (hit.kind === "outsourced" ? "外注" : "自社"), outsourced };
+  };
 
   const settings = st?.data || {};
   const noCleanIds = (settings.tags || []).filter((t) => t.name === "清掃不要").map((t) => t.id);
@@ -57,6 +73,7 @@ export async function todayCheckins(sql, date) {
         parking: !!pkM.get(k),
         cleaning_status: clM.get(k) || "unrequested",   // requested=外注に依頼済み / inhouse=自社 / unrequested=未依頼
         no_clean: noClean.has(r.property_name),
+        cleaning: cleaningFor(r.property_name, ci),
       });
     }
   }
@@ -81,4 +98,20 @@ export function mailText(date, rows) {
   }
   lines.push("", "※ 予約統合ボードの内容（自動送信）。https://minpaku-board.vercel.app/");
   return { subject, body: lines.join("\n") };
+}
+
+// 清掃のLINEグループ向けの文面（当日チェックインのうち、清掃が外注のものだけ）。ゲスト名は出さない。
+export function lineText(date, rows) {
+  const list = rows.filter((r) => r.cleaning && r.cleaning.outsourced);
+  const w = "日月火水木金土"[new Date(date + "T00:00:00Z").getUTCDay()];
+  const lines = [`【本日のチェックイン】${md(date)}(${w}) ${list.length}件`, "（清掃が外注の部屋）"];
+  for (const r of list) {
+    lines.push("", `■ ${r.property_name}`);
+    lines.push(`IN ${md(r.check_in)} → OUT ${md(r.check_out)}（${r.nights}泊）`);
+    lines.push(`${people(r)}${r.parking ? "／🚗駐車場あり" : ""}`);
+    lines.push(`清掃：${md(r.cleaning.date)} ${r.cleaning.vendor}`);
+    lines.push(`メモ：${r.memo || "なし"}`);
+  }
+  lines.push("", "※予約統合ボードからの自動送信です");
+  return { count: list.length, text: lines.join("\n") };
 }

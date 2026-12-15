@@ -48,6 +48,7 @@ export async function POST(req) {
       if (hook?.webhook_url) {
         const text = `✅ 【${b.property_name}】清掃チェック完了\n日付 ${fmtMD(b.date)}`;
         await fetch(hook.webhook_url, {
+          cache: "no-store",
           method: "POST",
           headers: { "Content-Type": "application/json; charset=UTF-8" },
           body: JSON.stringify({ text }),

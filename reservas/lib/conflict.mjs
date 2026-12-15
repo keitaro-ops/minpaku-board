@@ -40,7 +40,7 @@ export async function alertConflictChat(sql, property_name, A, B, overlap, note)
   let ok = 0;
   for (const u of urls) {
     try {
-      const res = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify({ text }) });
+      const res = await fetch(u, { cache: "no-store", method: "POST", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify({ text }) });
       if (res.ok) ok++;
     } catch {}
   }
