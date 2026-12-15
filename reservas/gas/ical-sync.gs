@@ -10,11 +10,10 @@
  *
  * 設定（最初の1回だけ・PCで keitaro@ のアカウントで）：
  *   1. このファイルを minpaku-inbound に追加して保存する。
- *   2. 「プロジェクトの設定」→「スクリプト プロパティ」に CRON_SECRET を追加する
- *      （値は Vercel の環境変数 CRON_SECRET と同じ。コードには書かない）。
- *   3. エディタで setupIcalSyncTrigger を1回だけ実行する（初回は権限の承認が出る。メール送信の権限も含む）。
- *   4. runIcalSync を1回手で実行し、実行ログに「同期OK」と出ることを確かめる。
- *   5. testMorningMail を1回手で実行し、MORNING_MAIL.TO にメールが届くことを確かめる（件名の頭に【テスト】）。
+ *   2. エディタで setupIcalSyncTrigger を1回だけ実行する（初回は権限の承認が出る。メール送信の権限も含む）。
+ *   3. runIcalSync を1回手で実行し、実行ログに「同期OK」と出ることを確かめる。
+ *   4. testMorningMail を1回手で実行し、MORNING_MAIL.TO にメールが届くことを確かめる（件名の頭に【テスト】）。
+ *   ※ 秘密鍵は コード.gs の INBOUND_SECRET を使うので、新しく設定するものは無い。
  */
 const ICAL_SYNC = {
   BASE: "https://minpaku-board.vercel.app",
@@ -25,10 +24,10 @@ const MORNING_MAIL = {
   UNTIL_HHMM: 1200, // この時刻を過ぎたらその日は送らない（朝の連絡として遅すぎるため）
 };
 
+// 秘密鍵は既存の コード.gs の定数 INBOUND_SECRET をそのまま使う（ここでは再定義しない。ボードは CRON_SECRET と INBOUND_SECRET のどちらでも受け付ける）
 function secret_() {
-  const s = PropertiesService.getScriptProperties().getProperty("CRON_SECRET");
-  if (!s) throw new Error("スクリプト プロパティ CRON_SECRET が未設定です");
-  return s;
+  if (typeof INBOUND_SECRET === "undefined" || !INBOUND_SECRET) throw new Error("コード.gs の定数 INBOUND_SECRET が見つかりません");
+  return INBOUND_SECRET;
 }
 
 function runIcalSync() {
