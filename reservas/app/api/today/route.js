@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../lib/db.mjs";
-import { todayCheckins, mailText, jstToday } from "../../../lib/today.mjs";
+import { todayCheckins, todayCleanings, mailText, jstToday } from "../../../lib/today.mjs";
 import { okJobSecret } from "../../../lib/secret.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,8 +15,10 @@ export async function GET(req) {
   const d = u.searchParams.get("date");
   const date = d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : jstToday();
   try {
-    const rows = await todayCheckins(db(), date);
-    return NextResponse.json({ date, checkins: rows, mail: mailText(date, rows) });
+    const sql = db();
+    const rows = await todayCheckins(sql, date);
+    const cleanings = await todayCleanings(sql, date, { includeInhouse: true });
+    return NextResponse.json({ date, checkins: rows, cleanings, mail: mailText(date, rows, cleanings) });
   } catch (e) {
     return NextResponse.json({ error: String(e.message || e) }, { status: 500 });
   }
