@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../../lib/db.mjs";
-import { ensureLineTables, targetGroupName } from "../../../../lib/line.mjs";
+import { ensureLineTables, targetGroupName, isTargetName } from "../../../../lib/line.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -15,6 +15,6 @@ export async function GET() {
     target: targetGroupName(),
     secret_set: !!process.env.LINE_CHANNEL_SECRET,
     token_set: !!process.env.LINE_CHANNEL_ACCESS_TOKEN,
-    groups, pushes,
+    groups: groups.map((g) => ({ ...g, is_target: isTargetName(g.group_name) && !g.left_at })), pushes,
   });
 }

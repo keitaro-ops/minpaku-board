@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { waitUntil } from "@vercel/functions";
 import { db } from "../../../../lib/db.mjs";
-import { ensureLineTables, verifySignature, replyText, fetchGroupName, targetGroupName } from "../../../../lib/line.mjs";
+import { ensureLineTables, verifySignature, replyText, fetchGroupName, isTargetName } from "../../../../lib/line.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -37,7 +37,7 @@ async function handleEvents(events) {
       on conflict (group_id) do update set last_event_at = now(), left_at = null,
         group_name = coalesce(excluded.group_name, line_groups.group_name)`;
     if (ev.type === "join" && ev.replyToken) {
-      const isTarget = name && name.normalize("NFKC").replace(/\s+/g, "") === targetGroupName().normalize("NFKC").replace(/\s+/g, "");
+      const isTarget = isTargetName(name);
       await replyText(ev.replyToken, isTarget
         ? "予約統合ボードの連絡用アカウントです。平日の朝に、本日のチェックイン（清掃が外注の部屋）をお知らせします。"
         : "予約統合ボードの連絡用アカウントです。このグループには自動の連絡は送りません。");

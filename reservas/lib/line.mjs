@@ -35,9 +35,11 @@ async function callLine(path, body) {
 export const replyText = (replyToken, text) => callLine("reply", { replyToken, messages: [{ type: "text", text }] });
 export const pushText = (to, text) => callLine("push", { to, messages: [{ type: "text", text: text.slice(0, 4900) }] });
 
-// 送り先のグループ名（この名前のグループにだけ送る。田村さんの指定 2026-12-15）。変えるときは環境変数 LINE_TARGET_GROUP。
-export const targetGroupName = () => process.env.LINE_TARGET_GROUP || "タフト 民泊清掃";
+// 送り先のグループ名（この名前のグループにだけ送る。田村さんの指定「タフト 民泊清掃」2026-12-15。LINE上の実際の名前は「タフト様 民泊清掃」）。
+// 変えるときは環境変数 LINE_TARGET_GROUP。
+export const targetGroupName = () => process.env.LINE_TARGET_GROUP || "タフト様 民泊清掃";
 const normName = (s) => String(s || "").normalize("NFKC").replace(/\s+/g, "");
+export const isTargetName = (name) => !!name && normName(name) === normName(targetGroupName());
 
 // グループ名を LINE から取る（グループの概要 API）。
 export async function fetchGroupName(groupId) {
@@ -61,5 +63,5 @@ export async function activeGroups(sql) {
       if (r.group_name) await sql`update line_groups set group_name = ${r.group_name} where group_id = ${r.group_id}`;
     }
   }
-  return rows.filter((r) => normName(r.group_name) === normName(targetGroupName())).map((r) => r.group_id);
+  return rows.filter((r) => isTargetName(r.group_name)).map((r) => r.group_id);
 }
