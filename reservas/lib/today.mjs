@@ -127,6 +127,10 @@ export async function todayCleanings(sql, date) {
   const ovM = M(ov, (x) => x.type), mmM = M(mm, (x) => x.memo), gmM = M(gm, (x) => x), pkM = M(pk, (x) => x.parking);
   const gcM = new Map(gc.map((x) => [x.res_code, x]));
   const bookings = resv.filter((r) => (ovM.get(K(r.property_name, r.ci, r.co)) ?? r.type) === "booking");
+  // 並び：業者ごと、その中は統合ボードの並び順（設定の order。田村さんの指定 2026-12-15）
+  const [st] = await sql`select data from board_settings where id = 1`.catch(() => []);
+  const order = st?.data?.order || [];
+  const pos = (n) => { const i = order.indexOf(n); return i === -1 ? 1e9 : i; };
   return list.map((c) => {
     const mine = bookings.filter((r) => r.property_name === c.property_name);
     const outToday = mine.some((r) => r.co === date);
@@ -140,15 +144,20 @@ export async function todayCleanings(sql, date) {
         parking: !!pkM.get(k), memo: mmM.get(k) || "" };
     }
     return { ...c, out_today: outToday, next_in: nextIn };
-  }).sort((a, b) => (a.next_in?.check_in || "9999").localeCompare(b.next_in?.check_in || "9999") || a.property_name.localeCompare(b.property_name));
+  }).sort((a, b) => a.vendor.localeCompare(b.vendor, "ja") || pos(a.property_name) - pos(b.property_name) || a.property_name.localeCompare(b.property_name));
 }
 
 // 清掃のLINEグループ向けの文面（当日の外注清掃）。
 export function lineText(date, rows) {
   const w = "日月火水木金土"[new Date(date + "T00:00:00Z").getUTCDay()];
   const lines = [`【本日の清掃】${md(date)}(${w}) ${rows.length}件`];
+  let vendor = null;
   for (const r of rows) {
-    lines.push("", `■ ${r.property_name}（${r.vendor}）`);
+    if (r.vendor !== vendor) {
+      vendor = r.vendor;
+      lines.push("", `━━ ${vendor}（${rows.filter((x) => x.vendor === vendor).length}件）━━`);
+    }
+    lines.push("", `■ ${r.property_name}`);
     lines.push(r.out_today ? "本日チェックアウトあり" : "本日チェックアウトなし");
     const n = r.next_in;
     if (!n) { lines.push("次のチェックイン：未定"); continue; }
