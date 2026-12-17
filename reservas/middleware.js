@@ -33,7 +33,8 @@ export async function middleware(req) {
   }
 
   // 単価(rates)・清掃費集計(billing)は管理者・運用者のみ（GETも含め制限）
-  if (pathname === "/api/rates" || pathname.startsWith("/api/rates/") || pathname === "/api/billing" || pathname.startsWith("/api/billing/")) {
+  if (pathname === "/api/rates" || pathname.startsWith("/api/rates/") || pathname === "/api/billing" || pathname.startsWith("/api/billing/")
+      || pathname === "/api/amounts" || pathname.startsWith("/api/amounts/") || pathname === "/api/revenue" || pathname.startsWith("/api/revenue/")) {
     if (role !== "admin" && role !== "staff") return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
 
