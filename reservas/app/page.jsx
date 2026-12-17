@@ -963,7 +963,7 @@ function downloadCancelCsv(allRows) {
   a.href = url; a.download = `cancellations_${isoDate(startOfDay(new Date()))}.csv`;
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
 }
-// 宿泊料（月別）：Operation＝自主運営、Management＝管理1＋管理2。宿泊料は清掃料込み・宿泊税抜き、
+// 宿泊料（月別）：自主運営／管理運営（管理1＋管理2）。管理者・運用者のログインだけに出す（田村さん 2026-12-17）。宿泊料は清掃料込み・宿泊税抜き、
 // OTA控除後＝宿泊料−OTA手数料。金額は予約ごとに登録したもの（/api/revenue）。管理者・運用者だけ。
 const yen = (n) => (n || n === 0) ? Math.round(n).toLocaleString("ja-JP") : "—";
 function RevenueView() {
@@ -998,13 +998,13 @@ function RevenueView() {
         <strong style={{ margin: "0 10px" }}>{fy}年度（{fy}年4月〜{fy + 1}年3月）</strong>
         <button className="ghost" onClick={() => setFy(fy + 1)}>{fy + 1}年度 ›</button>
       </div>
-      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。Operation＝自主運営、Management＝管理1＋管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
+      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。管理運営＝管理1＋管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
       {err && <div className="need">{err}</div>}
       {!d && !err && <div className="muted">読み込み中…</div>}
       {d && (
         <table className="lst rev-t">
           <thead>
-            <tr><th rowSpan={2}>月</th><th colSpan={2}>Operation</th><th colSpan={2}>Management</th><th colSpan={2} className="sub2">管理1</th><th colSpan={2} className="sub2">管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2}>未登録</th></tr>
+            <tr><th rowSpan={2}>月</th><th colSpan={2}>自主運営</th><th colSpan={2}>管理運営</th><th colSpan={2} className="sub2">管理1</th><th colSpan={2} className="sub2">管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2}>未登録</th></tr>
             <tr>{[0, 1, 2, 3, 4].map((i) => <Fragment key={i}><th>宿泊料</th><th>OTA控除後</th></Fragment>)}</tr>
           </thead>
           <tbody>
