@@ -1,6 +1,6 @@
 "use client";
 import "./globals.css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 const DAY_MS = 86400000;
 const DAY_W = 46;
@@ -114,7 +114,7 @@ export default function Dashboard() {
   // 開いていたビュー（タイムライン/カレンダー/リスト）と選択物件を端末ごとに記憶・復元
   useEffect(() => {
     const v = LS.get("view", null);
-    if (v === "timeline" || v === "calendar" || v === "list") setView(v);
+    if (v === "timeline" || v === "calendar" || v === "list" || v === "revenue") setView(v);
     const cp = LS.get("calProp", null);
     if (cp) setCalProp(cp);
   }, []);
@@ -704,6 +704,7 @@ export default function Dashboard() {
               <button className={view === "timeline" ? "on" : ""} onClick={() => setView("timeline")}>タイムライン</button>
               <button className={view === "calendar" ? "on" : ""} onClick={() => setView("calendar")}>カレンダー</button>
               <button className={view === "list" ? "on" : ""} onClick={() => setView("list")}>リスト</button>
+              {canEdit && <button className={view === "revenue" ? "on" : ""} onClick={() => setView("revenue")}>宿泊料</button>}
             </div>
             {view === "timeline" && (
               <div className="nav">
@@ -750,7 +751,7 @@ export default function Dashboard() {
                 <button onClick={() => setCalMonth(new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1))}>次月 ›</button>
               </div>
             )}
-            <div className="count mono">予約 {filtered.filter((r) => r.type === "booking").length} 件</div>
+            {view !== "revenue" && <div className="count mono">予約 {filtered.filter((r) => r.type === "booking").length} 件</div>}
           </div>
 
           {props.length === 0 ? (
@@ -769,6 +770,8 @@ export default function Dashboard() {
               onSel={tapEnabled ? setSel : null} canClean={canCleanEdit}
               onAddCleaning={canCleanEdit ? ((pn, date) => setCleanSel({ property_name: pn, date, kind: "inhouse", memo: "" })) : null}
               onEditCleaning={canCleanEdit ? ((c) => setCleanSel({ ...c })) : null} />
+          ) : view === "revenue" && canEdit ? (
+            <RevenueView />
           ) : (
             <ListView rows={listRows} allRows={data} sort={sort} onSort={toggleSort} onSel={tapEnabled ? setSel : null} />
           )}
@@ -960,6 +963,86 @@ function downloadCancelCsv(allRows) {
   a.href = url; a.download = `cancellations_${isoDate(startOfDay(new Date()))}.csv`;
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
 }
+// 宿泊料（月別）：Operation＝自主運営、Management＝管理1＋管理2。宿泊料は清掃料込み・宿泊税抜き、
+// OTA控除後＝宿泊料−OTA手数料。金額は予約ごとに登録したもの（/api/revenue）。管理者・運用者だけ。
+const yen = (n) => (n || n === 0) ? Math.round(n).toLocaleString("ja-JP") : "—";
+function RevenueView() {
+  const now = new Date();
+  const fy0 = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const [fy, setFy] = useState(fy0);
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
+  const [open, setOpen] = useState(null);
+  const months = useMemo(() => Array.from({ length: 12 }, (_, i) => { const m = new Date(fy, 3 + i, 1); return `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, "0")}`; }), [fy]);
+  useEffect(() => {
+    let off = false; setD(null); setErr("");
+    fetch(`/api/revenue?months=${months.join(",")}`, { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(r.status))
+      .then((j) => { if (!off) setD(j); }).catch((e) => { if (!off) setErr(`読み込めませんでした（${e}）`); });
+    return () => { off = true; };
+  }, [months]);
+  const sum = (a, b) => ({ nights: a.nights + b.nights, missingNights: a.missingNights + b.missingNights, revenue: a.revenue + b.revenue, net: a.net + b.net });
+  const cell = (x) => x && x.nights ? (
+    <><td className="mono r">{yen(x.revenue)}</td><td className="mono r">{yen(x.net)}</td></>
+  ) : (<><td className="muted r">—</td><td className="muted r">—</td></>);
+  const tot = (g) => months.reduce((t, m) => { const x = g(m); return x ? sum(t, x) : t; }, { nights: 0, missingNights: 0, revenue: 0, net: 0 });
+  const G = d?.groups || {};
+  const op = (m) => G["自主運営"]?.[m];
+  const mg = (m) => (G["管理1"]?.[m] && G["管理2"]?.[m]) ? sum(G["管理1"][m], G["管理2"][m]) : null;
+  const m1 = (m) => G["管理1"]?.[m];
+  const m2 = (m) => G["管理2"]?.[m];
+  const all = (m) => d?.total?.[m];
+  return (
+    <div className="lst-wrap rev">
+      <div className="lst-bar">
+        <button className="ghost" onClick={() => setFy(fy - 1)}>‹ {fy - 1}年度</button>
+        <strong style={{ margin: "0 10px" }}>{fy}年度（{fy}年4月〜{fy + 1}年3月）</strong>
+        <button className="ghost" onClick={() => setFy(fy + 1)}>{fy + 1}年度 ›</button>
+      </div>
+      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。Operation＝自主運営、Management＝管理1＋管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
+      {err && <div className="need">{err}</div>}
+      {!d && !err && <div className="muted">読み込み中…</div>}
+      {d && (
+        <table className="lst rev-t">
+          <thead>
+            <tr><th rowSpan={2}>月</th><th colSpan={2}>Operation</th><th colSpan={2}>Management</th><th colSpan={2} className="sub2">管理1</th><th colSpan={2} className="sub2">管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2}>未登録</th></tr>
+            <tr>{[0, 1, 2, 3, 4].map((i) => <Fragment key={i}><th>宿泊料</th><th>OTA控除後</th></Fragment>)}</tr>
+          </thead>
+          <tbody>
+            {months.map((m) => {
+              const t = all(m);
+              return (
+                <Fragment key={m}>
+                  <tr style={{ cursor: "pointer" }} onClick={() => setOpen(open === m ? null : m)} className={open === m ? "srt" : ""}>
+                    <td className="strong">{Number(m.slice(5))}月{open === m ? " ▲" : ""}</td>
+                    {cell(op(m))}{cell(mg(m))}{cell(m1(m))}{cell(m2(m))}{cell(t)}
+                    <td className="mono r">{t?.nights || "—"}</td>
+                    <td className={"mono r " + (t?.missingNights ? "need" : "muted")}>{t?.missingNights ? `${t.missingNights}泊` : "—"}</td>
+                  </tr>
+                  {open === m && (d.properties || []).filter((p) => p.months[m]?.nights).sort((a, b) => a.group.localeCompare(b.group, "ja") || b.months[m].revenue - a.months[m].revenue).map((p) => {
+                    const x = p.months[m];
+                    return (
+                      <tr key={m + p.name} className="rev-sub">
+                        <td>　{p.name}<span className="muted">（{p.group}）</span></td>
+                        <td colSpan={8}></td>
+                        <td className="mono r">{yen(x.revenue)}</td><td className="mono r">{yen(x.net)}</td>
+                        <td className="mono r">{x.nights}</td>
+                        <td className={"mono r " + (x.missingNights ? "need" : "muted")}>{x.missingNights ? `${x.missingNights}泊` : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              );
+            })}
+            {(() => { const o = tot(op), g = tot(mg), a = tot(m1), b = tot(m2), t = tot(all); return (
+              <tr className="strong rev-total"><td>年度計</td>{cell(o)}{cell(g)}{cell(a)}{cell(b)}{cell(t)}<td className="mono r">{t.nights}</td><td className={"mono r " + (t.missingNights ? "need" : "muted")}>{t.missingNights ? `${t.missingNights}泊` : "—"}</td></tr>
+            ); })()}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 function ListView({ rows, allRows, sort, onSort, onSel }) {
   const cols = [["property_name", "物件"], ["check_in", "IN"], ["check_out", "OUT"], ["nights", "泊"], ["platform", "サイト"], ["type", "区分"], ["info_submitted", "事前情報"], ["res_code", "予約コード"]];
   const cancelCount = (allRows || []).filter((r) => r.type === "cancelled").length;

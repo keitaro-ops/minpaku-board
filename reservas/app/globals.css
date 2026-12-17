@@ -1,3 +1,13 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body { font-family: 'Inter', system-ui, -apple-system, sans-serif; color: #10151D; background: #EEF1F5; }
+
+/* 宿泊料（月別） */
+.rev-t td.r, .rev-t th { text-align: right; }
+.rev-t th:first-child, .rev-t td:first-child { text-align: left; white-space: nowrap; }
+.rev-t th.sub2 { opacity: .7; }
+.rev-t tr.rev-sub td { font-size: 12px; background: rgba(0,0,0,.025); }
+.rev-t tr.rev-total td { border-top: 2px solid #999; font-weight: 600; }
+.rev-t td.r { white-space: nowrap; }
+.rev .lst-bar { display: flex; align-items: center; gap: 8px; }
+.rev .lst-bar button { flex: 0 0 auto; width: auto; }
