@@ -963,7 +963,7 @@ function downloadCancelCsv(allRows) {
   a.href = url; a.download = `cancellations_${isoDate(startOfDay(new Date()))}.csv`;
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
 }
-// 宿泊料（月別）：自主運営／管理運営（管理1＋管理2）。管理者・運用者のログインだけに出す（田村さん 2026-12-17）。宿泊料は清掃料込み・宿泊税抜き、
+// 宿泊料（月別）：自主運営・管理1・管理2。管理者・運用者のログインだけに出す（田村さん 2026-12-17）。宿泊料は清掃料込み・宿泊税抜き、
 // OTA控除後＝宿泊料−OTA手数料。金額は予約ごとに登録したもの（/api/revenue）。管理者・運用者だけ。
 const yen = (n) => (n || n === 0) ? Math.round(n).toLocaleString("ja-JP") : "—";
 function RevenueView() {
@@ -987,7 +987,6 @@ function RevenueView() {
   const tot = (g) => months.reduce((t, m) => { const x = g(m); return x ? sum(t, x) : t; }, { nights: 0, missingNights: 0, revenue: 0, net: 0 });
   const G = d?.groups || {};
   const op = (m) => G["自主運営"]?.[m];
-  const mg = (m) => (G["管理1"]?.[m] && G["管理2"]?.[m]) ? sum(G["管理1"][m], G["管理2"][m]) : null;
   const m1 = (m) => G["管理1"]?.[m];
   const m2 = (m) => G["管理2"]?.[m];
   const all = (m) => d?.total?.[m];
@@ -998,14 +997,14 @@ function RevenueView() {
         <strong style={{ margin: "0 10px" }}>{fy}年度（{fy}年4月〜{fy + 1}年3月）</strong>
         <button className="ghost" onClick={() => setFy(fy + 1)}>{fy + 1}年度 ›</button>
       </div>
-      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。管理運営＝管理1＋管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
+      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。区分は自主運営・管理1・管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
       {err && <div className="need">{err}</div>}
       {!d && !err && <div className="muted">読み込み中…</div>}
       {d && (
         <table className="lst rev-t">
           <thead>
-            <tr><th rowSpan={2}>月</th><th colSpan={2}>自主運営</th><th colSpan={2}>管理運営</th><th colSpan={2} className="sub2">管理1</th><th colSpan={2} className="sub2">管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2}>未登録</th></tr>
-            <tr>{[0, 1, 2, 3, 4].map((i) => <Fragment key={i}><th>宿泊料</th><th>OTA控除後</th></Fragment>)}</tr>
+            <tr><th rowSpan={2}>月</th><th colSpan={2}>自主運営</th><th colSpan={2}>管理1</th><th colSpan={2}>管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2}>未登録</th></tr>
+            <tr>{[0, 1, 2, 3].map((i) => <Fragment key={i}><th>宿泊料</th><th>OTA控除後</th></Fragment>)}</tr>
           </thead>
           <tbody>
             {months.map((m) => {
@@ -1014,7 +1013,7 @@ function RevenueView() {
                 <Fragment key={m}>
                   <tr style={{ cursor: "pointer" }} onClick={() => setOpen(open === m ? null : m)} className={open === m ? "srt" : ""}>
                     <td className="strong">{Number(m.slice(5))}月{open === m ? " ▲" : ""}</td>
-                    {cell(op(m))}{cell(mg(m))}{cell(m1(m))}{cell(m2(m))}{cell(t)}
+                    {cell(op(m))}{cell(m1(m))}{cell(m2(m))}{cell(t)}
                     <td className="mono r">{t?.nights || "—"}</td>
                     <td className={"mono r " + (t?.missingNights ? "need" : "muted")}>{t?.missingNights ? `${t.missingNights}泊` : "—"}</td>
                   </tr>
@@ -1023,7 +1022,7 @@ function RevenueView() {
                     return (
                       <tr key={m + p.name} className="rev-sub">
                         <td>　{p.name}<span className="muted">（{p.group}）</span></td>
-                        <td colSpan={8}></td>
+                        <td colSpan={6}></td>
                         <td className="mono r">{yen(x.revenue)}</td><td className="mono r">{yen(x.net)}</td>
                         <td className="mono r">{x.nights}</td>
                         <td className={"mono r " + (x.missingNights ? "need" : "muted")}>{x.missingNights ? `${x.missingNights}泊` : "—"}</td>
@@ -1033,8 +1032,8 @@ function RevenueView() {
                 </Fragment>
               );
             })}
-            {(() => { const o = tot(op), g = tot(mg), a = tot(m1), b = tot(m2), t = tot(all); return (
-              <tr className="strong rev-total"><td>年度計</td>{cell(o)}{cell(g)}{cell(a)}{cell(b)}{cell(t)}<td className="mono r">{t.nights}</td><td className={"mono r " + (t.missingNights ? "need" : "muted")}>{t.missingNights ? `${t.missingNights}泊` : "—"}</td></tr>
+            {(() => { const o = tot(op), a = tot(m1), b = tot(m2), t = tot(all); return (
+              <tr className="strong rev-total"><td>年度計</td>{cell(o)}{cell(a)}{cell(b)}{cell(t)}<td className="mono r">{t.nights}</td><td className={"mono r " + (t.missingNights ? "need" : "muted")}>{t.missingNights ? `${t.missingNights}泊` : "—"}</td></tr>
             ); })()}
           </tbody>
         </table>
