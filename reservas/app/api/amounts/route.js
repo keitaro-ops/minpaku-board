@@ -35,7 +35,7 @@ export async function POST(req) {
   await ensureAmountTables(sql);
   const int = (x) => (x === null || x === undefined || x === "" ? null : Math.round(Number(String(x).replace(/[^\d.-]/g, ""))));
   const D = /^\d{4}-\d{2}-\d{2}$/;
-  const saved = [], errors = [];
+  const errors = [], rows = new Map();
   for (const it of items) {
     const platform = String(it.platform || "").toLowerCase();
     const key = platform === "booking" ? (it.booking_id ? `BK:${it.booking_id}` : "") : String(it.res_code || "");
@@ -43,19 +43,30 @@ export async function POST(req) {
     const nightly = (Array.isArray(it.nightly) ? it.nightly : []).filter((x) => Array.isArray(x) && D.test(x[0])).map(([d, p]) => [d, int(p) || 0]);
     const accommodation = int(it.accommodation) ?? nightly.reduce((s, x) => s + x[1], 0);
     if (!accommodation && !nightly.length) { errors.push({ key, error: "宿泊料がない" }); continue; }
-    const ci = D.test(it.check_in || "") ? it.check_in : null, co = D.test(it.check_out || "") ? it.check_out : null;
+    rows.set(key, {
+      amount_key: key, platform, res_code: String(it.res_code || ""), property_name: String(it.property_name || ""),
+      check_in: D.test(it.check_in || "") ? it.check_in : null, check_out: D.test(it.check_out || "") ? it.check_out : null,
+      nightly: JSON.stringify(nightly), accommodation, cleaning_fee: int(it.cleaning_fee) || 0, host_fee: Math.abs(int(it.host_fee) || 0),
+      tax: int(it.tax) || 0, payout: int(it.payout), status: String(it.status || ""), source: String(it.source || ""),
+    });
+  }
+  const list = [...rows.values()];
+  // まとめて1回で書く（1件ずつだと数百件で時間切れになった 2026-12-17）
+  for (let i = 0; i < list.length; i += 200) {
+    const chunk = list.slice(i, i + 200);
     await sql`insert into reservation_amounts (amount_key, platform, res_code, property_name, check_in, check_out,
         nightly, accommodation, cleaning_fee, host_fee, tax, payout, status, source, fetched_at)
-      values (${key}, ${platform}, ${String(it.res_code || "")}, ${String(it.property_name || "")}, ${ci}, ${co},
-        ${sql.json(nightly)}, ${accommodation}, ${int(it.cleaning_fee) || 0}, ${Math.abs(int(it.host_fee) || 0)},
-        ${int(it.tax) || 0}, ${int(it.payout)}, ${String(it.status || "")}, ${String(it.source || "")}, now())
+      select amount_key, platform, res_code, property_name, check_in::date, check_out::date, nightly::jsonb,
+        accommodation::int, cleaning_fee::int, host_fee::int, tax::int, payout::int, status, source, now()
+      from jsonb_to_recordset(${sql.json(chunk)}) as x(amount_key text, platform text, res_code text, property_name text,
+        check_in text, check_out text, nightly text, accommodation int, cleaning_fee int, host_fee int, tax int, payout int, status text, source text)
       on conflict (amount_key) do update set platform = excluded.platform, res_code = excluded.res_code,
         property_name = case when excluded.property_name <> '' then excluded.property_name else reservation_amounts.property_name end,
         check_in = coalesce(excluded.check_in, reservation_amounts.check_in), check_out = coalesce(excluded.check_out, reservation_amounts.check_out),
         nightly = excluded.nightly, accommodation = excluded.accommodation, cleaning_fee = excluded.cleaning_fee,
         host_fee = excluded.host_fee, tax = excluded.tax, payout = excluded.payout, status = excluded.status,
         source = excluded.source, fetched_at = now()`;
-    saved.push(key);
   }
+  const saved = list;
   return NextResponse.json({ ok: true, saved: saved.length, errors });
 }
