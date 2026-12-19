@@ -5,6 +5,18 @@ const key = (n, ci, co) => `${n}|${ci}|${co}`;
 const nightsOf = (a, b) => Math.max(1, Math.round((new Date(b) - new Date(a)) / 86400000));
 export const jstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 
+// 追記メモ（reservation_notes）を予約ごとにまとめる。消したもの・「準備済み」にしたものは載せない。
+// 種類に関係なくそのまま載せる（田村さん 2026-12-20）。種類が「メモ」以外は頭に［アーリーIN］などを付ける。
+const NOTE_LABEL = { early_checkin: "アーリーIN", late_checkout: "レイトOUT", amenity: "備品", other: "その他" };
+async function loadOpenNotes(sql, names) {
+  const rows = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co,
+      res_code, kind, body, task_status from reservation_notes
+    where deleted_at is null and task_status <> 'done' ${names ? sql`and property_name in ${sql(names)}` : sql``}
+    order by created_at, id`.catch(() => []);
+  return (r) => rows.filter((n) => (n.property_name === r.property_name && n.ci === r.ci && n.co === r.co)
+    || (r.res_code && n.res_code === r.res_code)).map((n) => (NOTE_LABEL[n.kind] ? `［${NOTE_LABEL[n.kind]}］` : "") + n.body);
+}
+
 export async function todayCheckins(sql, date) {
   // クエリは1本ずつ（Supabaseのプーラー経由で並列にすると応答が返らないことがあるため。reservations と同じ流儀）
   const resv = await sql`select property_name, platform, type, res_code,
@@ -89,9 +101,13 @@ export async function todayCheckins(sql, date) {
         cleaning: cleaningFor(r.property_name, ci),
         cleaning_check: checkFor(r.property_name, ci),
         recheck: !isSeg && r.res_code && r.platform === "airbnb" ? (rkM.get(r.res_code) || null) : null,
+        _code: !isSeg ? r.res_code : null,
       });
     }
   }
+  const notesOf = await loadOpenNotes(sql, out.length ? out.map((r) => r.property_name) : null);
+  for (const r of out) r.notes = out.length ? notesOf({ property_name: r.property_name, ci: r.check_in, co: r.check_out, res_code: r._code }) : [];
+  for (const r of out) delete r._code;
   out.sort((a, b) => pos(a.property_name) - pos(b.property_name) || a.property_name.localeCompare(b.property_name));
   return out;
 }
@@ -108,7 +124,7 @@ const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000)
 export function mailText(date, rows, cleanings = []) {
   const list = rows.filter((r) => !r.no_clean);
   const w = "日月火水木金土"[new Date(date + "T00:00:00Z").getUTCDay()];
-  const memoN = list.filter((r) => r.memo).length;
+  const memoN = list.filter((r) => r.memo || r.notes?.length).length;
   const undone = list.filter((r) => !r.cleaning_check).length;
   const oldN = list.filter((r) => r.cleaning_check && daysBetween(r.cleaning_check.date, r.check_in) >= STALE_DAYS).length;
   const changedN = list.filter((r) => r.recheck?.changed).length;
@@ -130,7 +146,8 @@ export function mailText(date, rows, cleanings = []) {
     const old = c && daysBetween(c.date, r.check_in) >= STALE_DAYS;
     L.push(c ? `　清掃チェック：✓ 完了（${hm(c.at)}${c.date !== c.at.slice(0, 10) ? `・チェック日 ${md(c.date)}` : ""}）${old ? `⚠${STALE_DAYS}日以上前のチェック` : ""}`
       : "　清掃チェック：✕ 未完了（送信時点）");
-    L.push(`　メモ：${r.memo || "なし"}`);
+    L.push(`　メモ：${r.memo || (r.notes?.length ? "（1行メモなし）" : "なし")}`);
+    for (const n of r.notes || []) L.push(`　追記：${n}`);
   }
   L.push("", "", `■■ 本日の清掃予定 ${cleanings.length}件`);
   if (!cleanings.length) L.push("", "本日の清掃予定はありません。");
@@ -203,6 +220,7 @@ export async function todayCleanings(sql, date, { includeInhouse = false } = {})
   const nts = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, res_code, kind, body
       from reservation_notes where deleted_at is null and property_name in ${sql(names)} and check_out = ${date}::date`.catch(() => []);
   const bookings = resv.filter((r) => (ovM.get(K(r.property_name, r.ci, r.co)) ?? r.type) === "booking");
+  const notesOf = await loadOpenNotes(sql, names);
   // 並び：業者ごと、その中は統合ボードの並び順（設定の order。田村さんの指定 2026-12-15）
   const [st] = await sql`select data from board_settings where id = 1`.catch(() => []);
   const order = st?.data?.order || [];
@@ -220,7 +238,7 @@ export async function todayCleanings(sql, date, { includeInhouse = false } = {})
       const man = gmM.get(k), g = next.res_code ? gcM.get(next.res_code) : null;
       nextIn = { check_in: next.ci, check_out: next.co, nights: nightsOf(next.ci, next.co),
         adults: man ? man.adults : g ? g.adults : null, children: man ? man.children : g ? g.children : null,
-        parking: !!pkM.get(k), memo: mmM.get(k) || "" };
+        parking: !!pkM.get(k), memo: mmM.get(k) || "", notes: notesOf(next) };
     }
     return { ...c, out_today: outToday, late_checkout: late, next_in: nextIn };
   }).sort((a, b) => a.vendor.localeCompare(b.vendor, "ja") || pos(a.property_name) - pos(b.property_name) || a.property_name.localeCompare(b.property_name));
@@ -245,7 +263,8 @@ export function lineText(date, rows) {
     if (n.check_in === date) {
       // 清掃と同じ日にチェックインがあるときだけ備考（予約メモの本文）を付ける（田村さんの指定 2026-12-15）
       lines.push(`★本日チェックインあり（${detail}）`);
-      lines.push(`備考：${n.memo || "なし"}`);
+      lines.push(`備考：${n.memo || (n.notes?.length ? "" : "なし")}`);
+      for (const x of n.notes || []) lines.push(`・${x}`);
     } else {
       lines.push(`次のチェックイン：${md(n.check_in)}（${detail}）`);
     }
