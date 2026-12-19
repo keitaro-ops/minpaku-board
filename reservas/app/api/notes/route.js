@@ -24,10 +24,15 @@ export async function GET(req) {
 }
 
 // POST { property_name, check_in, check_out, res_code?, kind?, body, task? }
+// Airbnbメッセージの定期タスク（ログイン済みのボードの画面から呼ぶ）は { via: "airbnb-task", source_ref } を付ける。
+// その場合は書いた人を「Claude（Airbnbメッセージ）」とし、同じ source_ref は二重に書かない（2026-12-20）。
 export async function POST(req) {
   const b = await req.json().catch(() => ({}));
   const role = await roleOf();
-  const r = await addNote(db(), { ...b, source_ref: null }, role || "unknown", "manual");
+  const viaTask = b.via === "airbnb-task" && b.source_ref;
+  const r = viaTask
+    ? await addNote(db(), { ...b, source_ref: String(b.source_ref) }, "claude:airbnb-msg", "airbnb-message")
+    : await addNote(db(), { ...b, source_ref: null }, role || "unknown", "manual");
   return NextResponse.json(r, { status: r.error ? r.status : 200 });
 }
 
