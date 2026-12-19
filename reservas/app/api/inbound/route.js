@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../lib/db.mjs";
 import { PARKING_BUILDINGS, buildingOf, ensureParkingTables, guestOnly } from "../../../lib/parking.mjs";
+import { addNote } from "../../../lib/notes.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,14 @@ export async function POST(req) {
     const ids = (b.ids || []).map(Number).filter(Boolean);
     if (ids.length) await sql`update parking_notices set sent_at = now() where id in ${sql(ids)}`;
     return NextResponse.json({ ok: true, acked: ids.length });
+  } else if (b.kind === "reservation_note") {
+    // Airbnbメッセージの定期タスクから：予約メモの追記（アーリーチェックイン・レイトチェックアウト・備品など）。
+    // { res_code か property_name+check_in+check_out, note_kind, body, task?, source_ref（元メッセージの識別子） }
+    // 同じ source_ref は二度書かない。本文にゲスト名・連絡先を入れないのは呼び出し側の約束。
+    const r = await addNote(sql, { ...b, kind: undefined, source_ref: b.source_ref || msgId || null },
+      "claude:airbnb-msg", "airbnb-message");
+    if (r.error) return NextResponse.json(r, { status: r.status });
+    result = { ...result, ...r, saved: r.duplicate ? "reservation_note_duplicate" : "reservation_note" };
   } else if (b.kind === "airbnb_booking" && b.res_code) {
     const adults = Number(b.adults) || 0;
     const children = Number(b.children) || 0;

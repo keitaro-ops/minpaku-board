@@ -79,6 +79,7 @@ const mapRows = (rows) => rows.map((x, i) => ({
   ready: !!x.ready,
   parking: !!x.parking,
   memo: x.memo || "",
+  notes: x.notes || null,
   adults: x.adults ?? null,
   children: x.children ?? null,
   guest_name: x.guest_name || "",
@@ -778,7 +779,7 @@ export default function Dashboard() {
         </main>
       </div>
 
-      {sel && <Detail r={sel} onClose={() => setSel(null)} onToggle={toggleType} onCheckin={toggleCheckin} onParking={toggleParking} onParkingContact={setParkingContact} onMemo={saveMemo} onSplit={doSplit} onUnsplit={unSplit} onAckChange={ackChange} onGuests={saveGuests} canEdit={canEdit} isAdmin={isAdmin} isViewer={isCleaning} />}
+      {sel && <Detail r={sel} onClose={() => setSel(null)} onToggle={toggleType} onCheckin={toggleCheckin} onParking={toggleParking} onParkingContact={setParkingContact} onMemo={saveMemo} onNotesChanged={load} onSplit={doSplit} onUnsplit={unSplit} onAckChange={ackChange} onGuests={saveGuests} canEdit={canEdit} isAdmin={isAdmin} isViewer={isCleaning} />}
       {cleanSel && <CleaningModal sel={cleanSel} onChange={setCleanSel} onSave={saveCleaning} onDelete={deleteCleaning} onClose={() => setCleanSel(null)} vendors={vendors} onAddVendor={addVendor} canAddVendor={canEdit} canManage={canEdit} isLead={isLead}
         checked={checks.some((c) => c.property_name === cleanSel.property_name && c.date === cleanSel.date)} onToggleCheck={canEdit ? toggleCheck : null} />}
       {vendorModal && <VendorModal vendors={vendors} onAdd={addVendor} onUpdate={updateVendor} onReorder={reorderVendors} onClose={() => setVendorModal(false)} />}
@@ -909,6 +910,7 @@ function Timeline({ days, props, rows, today, onSel, tagsOf, dragName, onDrop, c
                           {!block && r.parking ? <span className="memo-ico" title="駐車場 利用">🚗</span> : null}
                           {!block && pcShow(r) ? <span className={"memo-ico pc " + pcShow(r).cls} title={"駐車場の連絡：" + pcShow(r).label}>{pcShow(r).tag}</span> : null}
                           {!block && r.memo && !showMemo && <span className="memo-ico" title={r.memo}>📝</span>}
+                          {!block && r.notes ? <span className={"memo-ico" + (r.notes.open ? " note-open" : "")} title={`追記メモ${r.notes.n}件` + (r.notes.open ? `（準備 未完了${r.notes.open}件）` : "")}>🗒{r.notes.open || r.notes.n}</span> : null}
                           {!block && (r.adults || r.children) ? <span className="memo-ico" title={`大人${r.adults || 0}・子ども${r.children || 0}`}>👥{(r.adults || 0) + (r.children || 0)}</span> : null}
                           {!block && r.changed ? <span className="memo-ico" title="予約に変更あり・要確認">⚠️</span> : null}
                           <span className="bar-lbl" style={{ color: block ? "#5A6472" : "#fff" }}>
@@ -1369,7 +1371,60 @@ function MonthGrid({ y, m, resv, cleans, checkSet, onSel, onAddCleaning, onEditC
   );
 }
 
-function Detail({ r, onClose, onToggle, onCheckin, onParking, onParkingContact, onMemo, onSplit, onUnsplit, onAckChange, onGuests, canEdit, isAdmin, isViewer }) {
+// 予約ごとの追記メモ（reservation_notes）。時系列・書いた人・準備の済み。本文は書き換えない（追記のみ）。
+const NOTE_KIND_LABEL = { memo: "メモ", early_checkin: "アーリーIN", late_checkout: "レイトOUT", amenity: "備品", other: "その他" };
+const authorLabel = (a) => a === "claude:airbnb-msg" ? "Claude（Airbnbメッセージ）" : a?.startsWith("claude:mcp:") ? "Claude" : a === "admin" ? "管理者" : a === "staff" ? "運用者" : (a || "");
+function NotesPanel({ r, canEdit, onChanged }) {
+  const [list, setList] = useState(null);
+  const [body, setBody] = useState("");
+  const [kind, setKind] = useState("memo");
+  const q = new URLSearchParams({ property_name: r.property_name, check_in: r.check_in, check_out: r.check_out, ...(r.res_code ? { res_code: r.res_code } : {}) });
+  const load = async () => { try { const j = await (await fetch("/api/notes?" + q)).json(); setList(j.notes || []); } catch { setList([]); } };
+  useEffect(() => { load(); }, [r.property_name, r.check_in, r.check_out, r.res_code]);
+  const add = async () => {
+    const t = body.trim(); if (!t) return;
+    await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ property_name: r.property_name, check_in: r.check_in, check_out: r.check_out, res_code: r.res_code || null, kind, body: t }) });
+    setBody(""); setKind("memo"); await load(); onChanged && onChanged();
+  };
+  const patch = async (id, x) => {
+    await fetch("/api/notes", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, ...x }) });
+    await load(); onChanged && onChanged();
+  };
+  return (
+    <div className="m-split">
+      <div className="m-clean-t">追記メモ・準備</div>
+      {list === null ? <div className="note-empty">読み込み中…</div>
+        : list.length === 0 ? <div className="note-empty">（追記なし）</div>
+        : list.map((n) => (
+          <div key={n.id} className={"note-row" + (n.task_status === "open" ? " open" : n.task_status === "done" ? " done" : "")}>
+            <div className="note-meta">{n.created_at}・{authorLabel(n.author)}{n.kind !== "memo" ? `・${NOTE_KIND_LABEL[n.kind] || n.kind}` : ""}
+              {n.task_status === "done" ? `・済み ${n.done_at || ""}` : ""}</div>
+            <div className="note-body">{n.body}</div>
+            {canEdit && (
+              <div className="note-btns">
+                {n.task_status === "open" && <button onClick={() => patch(n.id, { task_status: "done" })}>準備済み</button>}
+                {n.task_status === "done" && <button onClick={() => patch(n.id, { task_status: "open" })}>未完了に戻す</button>}
+                <button onClick={() => confirm("この追記を消しますか？（記録は残ります）") && patch(n.id, { delete: true })}>消す</button>
+              </div>
+            )}
+          </div>
+        ))}
+      {canEdit && (
+        <div className="note-add">
+          <select className="m-memo" style={{ width: 110 }} value={kind} onChange={(e) => setKind(e.target.value)}>
+            {Object.entries(NOTE_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          <input className="m-memo" maxLength={300} placeholder="例: ブランケット1枚追加 / IN 13時希望" value={body}
+            onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && add()} />
+          <button onClick={add}>追加</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Detail({ r, onClose, onToggle, onCheckin, onParking, onParkingContact, onMemo, onNotesChanged, onSplit, onUnsplit, onAckChange, onGuests, canEdit, isAdmin, isViewer }) {
   const pf = PLATFORMS[r.platform] || PLATFORMS.airbnb;
   const block = r.type === "block";
   const [splitDate, setSplitDate] = useState("");
@@ -1449,6 +1504,8 @@ function Detail({ r, onClose, onToggle, onCheckin, onParking, onParkingContact, 
                 <div style={{ fontSize: 13, color: "#344054" }}>{r.memo || "（メモなし）"}</div>
               )}
             </div>
+
+            <NotesPanel r={r} canEdit={canEdit} onChanged={onNotesChanged} />
 
             {canEdit && (
               <div className="m-split">
@@ -1853,6 +1910,16 @@ h1,h2 { font-family:'Space Grotesk',sans-serif; margin:0; }
 .nights { flex:0 0 auto; }
 .nights2 { flex:0 0 auto; margin-right:4px; }
 .memo-ico { flex:0 0 auto; font-size:9px; margin-right:2px; }
+.memo-ico.note-open { background:#FEF3C7; border-radius:3px; padding:0 2px; font-weight:700; }
+.note-empty { font-size:12.5px; color:#98A2B3; }
+.note-row { border:1px solid #E4E7EC; border-radius:8px; padding:6px 8px; margin:4px 0; font-size:13px; }
+.note-row.open { background:#FFFBEB; border-color:#FDE68A; }
+.note-row.done { opacity:.65; }
+.note-meta { font-size:11px; color:#667085; }
+.note-body { color:#344054; white-space:pre-wrap; word-break:break-word; }
+.note-btns { display:flex; gap:6px; margin-top:4px; }
+.note-btns button, .note-add button { font-size:12px; padding:3px 8px; border:1px solid #D0D5DD; border-radius:6px; background:#fff; cursor:pointer; }
+.note-add { display:flex; gap:6px; margin-top:6px; align-items:center; }
 .pc { font-weight:700; border-radius:3px; padding:0 2px; background:rgba(255,255,255,.85); color:#1F2937; }
 .pc-want { background:#FEF3C7; color:#92400E; }
 .pc-q { background:#FFE4E6; color:#9F1239; }

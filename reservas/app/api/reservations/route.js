@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../lib/db.mjs";
 import { buildingOf, contactOf } from "../../../lib/parking.mjs";
+import { noteCounts } from "../../../lib/notes.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -19,7 +20,7 @@ const inSeries = async (fns) => { const out = []; for (const f of fns) out.push(
 export async function GET() {
   try {
     const sql = db();
-    const [resv, ov, ci, cl, sp, rd, mm, gc, cf, gman, pk, pmsg, bh, cx] = await inSeries([
+    const [resv, ov, ci, cl, sp, rd, mm, gc, cf, gman, pk, pmsg, bh, cx, nc] = await inSeries([
       () => sql`select property_name, area, platform, type,
                  to_char(check_in,'YYYY-MM-DD') as check_in,
                  to_char(check_out,'YYYY-MM-DD') as check_out,
@@ -45,6 +46,8 @@ export async function GET() {
                  to_char(check_in,'YYYY-MM-DD') as check_in, to_char(check_out,'YYYY-MM-DD') as check_out, nights,
                  first_seen_at, cancelled_detected_at
                  from reservation_seen where status = 'cancelled'`.catch(() => []),
+      // 予約ごとの追記メモの件数（reservation_notes）。表が無くても一覧は出す。
+      () => noteCounts(sql).catch(() => []),
     ]);
 
     const gcM = new Map(gc.map((x) => [x.res_code, x]));
@@ -59,6 +62,10 @@ export async function GET() {
     const mmM = new Map(mm.map((x) => [key(x.property_name, x.check_in, x.check_out), x.memo]));
     const pkM = new Map(pk.map((x) => [key(x.property_name, x.check_in, x.check_out), x.parking]));
     // 駐車場共有建物の予約ごとのゲスト連絡（必要/不要/質問のみ/連絡なし）
+    // 追記メモ：res_code で結んだ分を優先、無ければ 物件+IN+OUT
+    const ncCode = new Map(), ncKey = new Map();
+    const addN = (m, k, x) => { const v = m.get(k) || { n: 0, open: 0 }; v.n += x.n; v.open += x.open; m.set(k, v); };
+    for (const x of nc) { if (x.res_code) addN(ncCode, x.res_code, x); else addN(ncKey, key(x.property_name, x.check_in, x.check_out), x); }
     const pmM = new Map();
     for (const m of pmsg) { const k = key(m.property_name, m.check_in, m.check_out); if (!pmM.has(k)) pmM.set(k, []); pmM.get(k).push(m); }
 
@@ -95,6 +102,8 @@ export async function GET() {
           parking: pkM.get(k) ?? false,
           parking_contact: buildingOf(r.property_name) ? contactOf(pmM.get(key(r.property_name, r.check_in, r.check_out))) : null,
           memo: mmM.get(k) ?? "",
+          notes: (() => { const a = ncKey.get(k), c = !isSeg && r.res_code ? ncCode.get(r.res_code) : null;
+            return a || c ? { n: (a?.n || 0) + (c?.n || 0), open: (a?.open || 0) + (c?.open || 0) } : null; })(),
           adults: adults,
           children: children,
           guest_name: g ? g.guest_name : "",
