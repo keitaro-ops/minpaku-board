@@ -141,7 +141,7 @@ export function mailText(date, rows, cleanings = []) {
     const next = !n ? "次のチェックイン：未定"
       : n.check_in === date ? `★本日チェックインあり（${n.nights}泊・${people(n)}）`
       : `次のチェックイン：${md(n.check_in)}（${n.nights}泊・${people(n)}）`;
-    L.push(`・${c.property_name}${c.approved ? "" : "（未承認）"}　${c.out_today ? "本日OUTあり" : "本日OUTなし"}／${next}`);
+    L.push(`・${c.property_name}${c.approved ? "" : "（未承認）"}　${c.out_today ? "本日OUTあり" : "本日OUTなし"}${c.late_checkout ? `（⏰レイトOUT${c.late_checkout.time ? " " + c.late_checkout.time : ""}：${c.late_checkout.text}）` : ""}／${next}`);
   }
   L.push("", "※ 予約統合ボードの内容（自動送信）。清掃チェックの時刻は、ボードでチェックを付けた（最後に保存した）時刻です。", "https://minpaku-board.vercel.app/");
   return { subject, body: L.join("\n") };
@@ -150,6 +150,32 @@ export function mailText(date, rows, cleanings = []) {
 // 当日の外注清掃（清掃のLINEグループ向け。田村さんの基準 2026-12-15「今日清掃に入る分を送ってほしい」）。
 // 外注＝業者名が「自社」「自社(アルバイト)」以外（業者なしは区分 outsourced のとき）。
 // 各清掃に、当日のチェックアウトの有無と、次のチェックイン（日付・泊数・人数・🚗）を付ける。清掃と同じ日のチェックインは備考（メモの本文）も。ゲスト名は出さない。
+// レイトチェックアウト（10時より後）の検出（田村さんの指定 2026-12-20）。清掃の日にチェックアウトする予約の
+// 1行メモと追記メモ（種類 late_checkout は時刻が無くても対象）から拾う。返り値 { time: "12:00"|null, text } か null。
+export function detectLateCheckout(memo, notes = []) {
+  const timeOf = (t) => {
+    const m = String(t).replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/：/g, ":")
+      .match(/(\d{1,2})\s*(?::\s*(\d{2})|時半|時\s*(\d{1,2})?\s*分?)?/);
+    if (!m) return null;
+    const h = Number(m[1]); const mi = /時半/.test(m[0]) ? 30 : Number(m[2] || m[3] || 0);
+    if (h > 23 || mi > 59) return null;
+    return { h, mi, s: `${h}:${String(mi).padStart(2, "0")}` };
+  };
+  const after10 = (x) => x && (x.h > 10 || (x.h === 10 && x.mi > 0));
+  const segs = [];
+  for (const n of notes) segs.push({ text: n.body, kind: n.kind });
+  for (const t of String(memo || "").split(/[\n／/、。;；]+/)) if (t.trim()) segs.push({ text: t.trim(), kind: "" });
+  for (const sg of segs) {
+    const t = sg.text;
+    const late = sg.kind === "late_checkout" || /レイト|ﾚｲﾄ|late\s*check|LCO|チェックアウト延長|OUT延長|アウト延長/i.test(t);
+    const outM = t.match(/(?:OUT|ＯＵＴ|out|アウト|チェックアウト|C\/O|CO)\s*[:：]?\s*([0-9０-９]{1,2}\s*(?:[:：]\s*[0-9０-９]{2}|時(?:半|\s*[0-9０-９]{1,2}\s*分?)?)?)/i);
+    const tm = outM ? timeOf(outM[1]) : late ? timeOf(t) : null;
+    if (late && (!tm || after10(tm))) return { time: tm ? tm.s : null, text: t.slice(0, 60) };
+    if (!late && outM && after10(tm)) return { time: tm.s, text: t.slice(0, 60) };
+  }
+  return null;
+}
+
 export async function todayCleanings(sql, date, { includeInhouse = false } = {}) {
   const cls = await sql`select c.property_name, c.kind, c.status, c.memo as clean_memo, v.name as vendor_name
       from cleanings c left join vendors v on v.id = c.vendor_id
@@ -174,6 +200,8 @@ export async function todayCleanings(sql, date, { includeInhouse = false } = {})
   const M = (rows, f) => new Map(rows.map((x) => [K(x.property_name, x.ci, x.co), f(x)]));
   const ovM = M(ov, (x) => x.type), mmM = M(mm, (x) => x.memo), gmM = M(gm, (x) => x), pkM = M(pk, (x) => x.parking);
   const gcM = new Map(gc.map((x) => [x.res_code, x]));
+  const nts = await sql`select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co, res_code, kind, body
+      from reservation_notes where deleted_at is null and property_name in ${sql(names)} and check_out = ${date}::date`.catch(() => []);
   const bookings = resv.filter((r) => (ovM.get(K(r.property_name, r.ci, r.co)) ?? r.type) === "booking");
   // 並び：業者ごと、その中は統合ボードの並び順（設定の order。田村さんの指定 2026-12-15）
   const [st] = await sql`select data from board_settings where id = 1`.catch(() => []);
@@ -182,6 +210,9 @@ export async function todayCleanings(sql, date, { includeInhouse = false } = {})
   return list.map((c) => {
     const mine = bookings.filter((r) => r.property_name === c.property_name);
     const outToday = mine.some((r) => r.co === date);
+    const outRes = mine.find((r) => r.co === date) || null;
+    const late = outRes ? detectLateCheckout(mmM.get(K(outRes.property_name, outRes.ci, outRes.co)) || "",
+      nts.filter((n) => n.property_name === outRes.property_name && n.ci === outRes.ci && n.co === outRes.co)) : null;
     const next = mine.filter((r) => r.ci >= date).sort((a, b) => a.ci.localeCompare(b.ci))[0] || null;
     let nextIn = null;
     if (next) {
@@ -191,7 +222,7 @@ export async function todayCleanings(sql, date, { includeInhouse = false } = {})
         adults: man ? man.adults : g ? g.adults : null, children: man ? man.children : g ? g.children : null,
         parking: !!pkM.get(k), memo: mmM.get(k) || "" };
     }
-    return { ...c, out_today: outToday, next_in: nextIn };
+    return { ...c, out_today: outToday, late_checkout: late, next_in: nextIn };
   }).sort((a, b) => a.vendor.localeCompare(b.vendor, "ja") || pos(a.property_name) - pos(b.property_name) || a.property_name.localeCompare(b.property_name));
 }
 
@@ -207,6 +238,7 @@ export function lineText(date, rows) {
     }
     lines.push("", `■ ${r.property_name}`);
     lines.push(r.out_today ? "本日チェックアウトあり" : "本日チェックアウトなし");
+    if (r.late_checkout) lines.push(`⏰レイトチェックアウト${r.late_checkout.time ? " " + r.late_checkout.time : "（時刻はメモを確認）"}：${r.late_checkout.text}`);
     const n = r.next_in;
     if (!n) { lines.push("次のチェックイン：未定"); continue; }
     const detail = `${n.nights}泊・${people(n)}${n.parking ? "・🚗駐車場あり" : ""}`;
