@@ -4,7 +4,7 @@
  * 1) 同期：GitHub Actions の定期実行（schedule）は混雑時に間引かれ、1日数回しか動かないことがあるため、
  *    Apps Script の時間トリガーから同期の口（/api/cron）を直接呼ぶ。GitHub の定期実行は予備として残す。
  *    ボード側で同時実行を防いでいるので、両方から呼ばれても予約は二重にならない（片方は「見送り」で返る）。
- * 3) 清掃のLINE：同じ時間帯に /api/line/morning を呼ぶ（平日・清掃が外注の部屋・二重送信の防止はボード側）。
+ * 3) 清掃のLINE：同じ時間帯に /api/line/morning を呼ぶ（毎日・清掃が外注の部屋・二重送信の防止はボード側）。
  * 2) 朝のメール：同期のあと、日本時間で 8:30〜12:00 の間に、その日まだ送っていなければ
  *    「本日のチェックイン」（清掃不要の物件を除く・メモの本文つき）を MORNING_MAIL.TO に送る（毎日・土日も）。
  *    15分ごとのトリガーに乗せているので、届くのは 8:30〜8:45 ごろ。送った日はスクリプト プロパティに記録し二重に送らない。
@@ -75,7 +75,7 @@ function sendMorningMail_(date, subjectPrefix) {
   console.log("朝のメールを送信 " + data.mail.subject);
 }
 
-// 清掃のLINEグループへ（平日・清掃が外注の部屋だけ）。平日かどうか・二重送信の防止・0件の日は送らない、はボード側で判断する。
+// 清掃のLINEグループへ（毎日・清掃が外注の部屋だけ）。二重送信の防止・0件の日は送らない、はボード側で判断する。
 // 同じ時間帯（8:30〜12:00）に、その日まだ終わっていなければ呼ぶ。送れなかったら次の15分後にもう一度呼ぶ。
 function maybeSendMorningLine_() {
   const now = new Date();
@@ -90,7 +90,7 @@ function maybeSendMorningLine_() {
   });
   const code = res.getResponseCode();
   console.log("清掃LINE HTTP " + code + " " + res.getContentText().slice(0, 300));
-  // 200＝送った／送る必要なし（土日・0件・送信済み）、409＝送り先のグループ未登録（LINEの設定前）。どちらもその日は終わり。
+  // 200＝送った／送る必要なし（0件・送信済み）、409＝送り先のグループ未登録（LINEの設定前）。どちらもその日は終わり。
   if (code === 200 || code === 409) props.setProperty("MORNING_LINE_DONE", today);
 }
 
