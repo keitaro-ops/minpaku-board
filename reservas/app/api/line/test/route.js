@@ -29,6 +29,7 @@ export async function GET(req) {
 }
 export async function POST(req) {
   const b = await req.json().catch(() => ({}));
+  if (b.real) return sendToday();
   const m = await build(b.date);
   if (!b.send) return NextResponse.json(m);
   const sql = db();
@@ -38,4 +39,26 @@ export async function POST(req) {
   const results = [];
   for (const g of groups) results.push({ group: g.slice(0, 6) + "…", ...(await pushText(g, m.text)) });
   return NextResponse.json({ ...m, results }, { status: results.every((r) => r.status === 200) ? 200 : 502 });
+}
+
+// POST {real:true}：今日の分を本番と同じ文面（【テスト送信】なし）で送る。朝の自動送信を逃した日の手動送信用（管理者のみ）。
+// 本番と同じ記録（line_push_log）を使うので、同じ日に二重には送らない。
+async function sendToday() {
+  const date = jstToday();
+  const sql = db();
+  const msg = lineText(date, await todayCleanings(sql, date));
+  if (msg.count === 0) return NextResponse.json({ date, skipped: "none", count: 0 });
+  await ensureLineTables(sql);
+  const groups = await activeGroups(sql);
+  if (!groups.length) return NextResponse.json({ date, error: "送り先のグループがありません" }, { status: 409 });
+  const results = [];
+  for (const g of groups) {
+    const done = await sql`select 1 from line_push_log where kind = 'morning' and date = ${date} and group_id = ${g} and status = 200`;
+    if (done.length) { results.push({ group: g.slice(0, 6) + "…", skipped: "already_sent" }); continue; }
+    const r = await pushText(g, msg.text);
+    await sql`insert into line_push_log (kind, date, group_id, count, status) values ('morning', ${date}, ${g}, ${msg.count}, ${r.status})
+      on conflict (kind, date, group_id) do update set status = excluded.status, count = excluded.count, sent_at = now()`;
+    results.push({ group: g.slice(0, 6) + "…", status: r.status, error: r.error });
+  }
+  return NextResponse.json({ date, count: msg.count, results });
 }
