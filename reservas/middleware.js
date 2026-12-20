@@ -6,7 +6,9 @@ async function tokenFor(role) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const OPEN = ["/login", "/api/login", "/api/cron", "/api/inbound", "/api/cancellations", "/api/today", "/api/line/webhook", "/api/line/morning", "/api/amounts/stage"];
+const OPEN = ["/login", "/api/login", "/api/cron", "/api/inbound", "/api/cancellations", "/api/today", "/api/line/webhook", "/api/line/morning", "/api/amounts/stage",
+  // Claude のカスタムコネクタ（MCP）と OAuth。自前で Bearer を確かめる（rb_auth の Cookie では通らない）
+  "/api/mcp", "/api/oauth", "/.well-known"];
 // 非GETで admin のみ許可するパス
 const ADMIN_ONLY = ["/api/settings", "/api/feeds", "/api/rename", "/api/webhooks", "/api/line/test"];
 
