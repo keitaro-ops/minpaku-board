@@ -20,8 +20,9 @@ Project → Settings → Environment Variables（Production と Preview の両�
 | GOOGLE_CLIENT_SECRET | 1 のクライアント シークレット |
 | MCP_ALLOWED_EMAIL | tamura@taft.co.jp |
 | MCP_TOKEN_SECRET | 32文字以上のランダムな文字列（例：PCで `openssl rand -hex 32`） |
-| MCP_BASE_URL（本番だけ） | https://minpaku-board.vercel.app |
+| MCP_BASE_URL（本番だけ・必須） | https://minpaku-board.vercel.app |
 
+- MCP_BASE_URL は本番（Production）では必須。無いと本番の /api/mcp は 401、ログインの口は「まだ設定されていません」になる（Host の書き換えで別のURLを名乗らせないため）。
 - MCP_ALLOWED_HD は入れなくてよい（既定で taft.co.jp を必須にしている）。
 - 4つのどれかが無いと /api/mcp は 401、ログインの口は「まだ設定されていません」を返す（ボードの他の画面には影響しない）。
 

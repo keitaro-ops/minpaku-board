@@ -65,6 +65,7 @@ for (const [p, pf, ty, ci, co, code] of R)
 await sql`insert into guest_counts (res_code, adults, children, guest_name) values ('HMTEST1', 2, 1, ${GUEST}), ('HMTEST3', 3, 0, ${GUEST + "2"})`;
 await sql`insert into change_flags (res_code, guest_name) values ('HMTEST1', ${GUEST})`;
 await sql`insert into memo_status values ('A棟', ${day(3)}, ${day(5)}, 'IN 12時 早入り')`;
+await sql`insert into memo_status values ('A棟', ${day(5)}, ${day(7)}, '連絡 090-1234-5678 か guest.x@example.com 2026-12-24 15:00着')`;
 await sql`insert into parking_status (property_name, check_in, check_out, parking) values ('W14 101', ${day(1)}, ${day(3)}, true), ('W14 102', ${day(2)}, ${day(4)}, true)`;
 await sql`create table if not exists parking_messages (message_id text primary key, property_name text not null, check_in date not null, check_out date not null,
     intent text not null, text text default '', thread_url text default '', sent_at timestamptz not null default now())`;
@@ -204,6 +205,10 @@ try {
   r = await rpc("tools/list", {}, tR.access_token); ok(r.status === 200, "A8 新しいアクセストークンで通る");
   r = await fetch(`${BASE}/api/oauth/token`, form({ grant_type: "refresh_token", refresh_token: tE.refresh_token, client_id: CL }));
   ok(r.status === 400, "A8 古いリフレッシュトークンは使えない");
+  r = await rpc("tools/list", {}, tR.access_token); ok(r.status === 200, "A8 回転の直後（猶予の秒数内）の2重送信では一族を残す");
+  await sql`update mcp_tokens set revoked_at = now() - interval '1 minute' where token_hash = ${crypto.createHmac("sha256", SECRETS.MCP_TOKEN_SECRET).update(tE.refresh_token).digest("hex")}`;
+  r = await fetch(`${BASE}/api/oauth/token`, form({ grant_type: "refresh_token", refresh_token: tE.refresh_token, client_id: CL }));
+  ok(r.status === 400, "A8 猶予のあとも古いリフレッシュトークンは使えない");
   r = await rpc("tools/list", {}, tR.access_token); ok(r.status === 401, "A8 古いものを使い回すと一族ごと失効");
   r = await fetch(`${BASE}/api/oauth/token`, form({ grant_type: "refresh_token", refresh_token: tok.refresh_token, client_id: reg2.j.client_id }));
   ok(r.status === 400, "A8 別のクライアントのリフレッシュは使えない");
@@ -215,6 +220,13 @@ try {
     const rr = await register([u]); ok(rr.status === 400, `A9 登録で戻り先 ${u} を拒否`);
   }
   const rl = await register(["http://localhost:33418/callback"]); ok(rl.status === 201, "A9 ループバック（Claude Code）は登録できる");
+  // 登録の上限（1時間に20件）
+  const before = (await sql`select count(*)::int as n from mcp_clients`)[0].n;
+  let last = 201;
+  for (let i = before; i < 21 && last === 201; i++) last = (await register()).status;
+  ok(last === 429, "A9 登録は1時間あたりの上限を超えると429");
+  ok((await sql`select count(*)::int as n from mcp_clients`)[0].n <= 20, "A9 上限を超えた登録は保存しない");
+  await sql`update mcp_clients set created_at = now() - interval '2 hours'`;
   x = await login(CL, {}, pkce(), "https://evil.example/cb");
   ok(x.r?.status === 400 && !x.r.headers.get("location"), "A9 登録と違う戻り先には転送しない");
 
@@ -267,6 +279,18 @@ try {
   let res = await body(await rpc("tools/call", { name: "list_reservations", arguments: { from, to } }, TK));
   const a3 = res.result.structuredContent.reservations.find((r) => r.res_code === "HMTEST3");
   ok(a3?.notes?.some((n) => n.body === "ブランケット2枚" && n.task_status === "open") && !a3.notes.some((n) => n.body === "消すメモ"), "B5 追記メモの本文を返す（削除済みは除く）");
+  // B6 本文の電話番号・メールの形は伏せる（2026-12-23 田村さんの決定）
+  r = await fetch(`${BASE}/api/notes`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: cookieFor("admin") }, body: JSON.stringify({ res_code: "HMTEST4", kind: "amenity", body: "毛布 ０８０－９８７６－５４３２ へ連絡、y.z@example.jp" }) });
+  ok(r.status === 200, "B6 準備：電話・メールを含む追記メモを入れる");
+  res = await body(await rpc("tools/call", { name: "list_reservations", arguments: { from, to } }, TK));
+  const a4 = res.result.structuredContent.reservations.find((r) => r.res_code === "HMTEST4");
+  const RAW = ["090-1234-5678", "guest.x@example.com", "０８０－９８７６－５４３２", "y.z@example.jp"];
+  ok(a4?.memo === "連絡 （電話） か （メール） 2026-12-24 15:00着", "B6 1行メモの電話・メールを伏せる（日付・時刻は残す）");
+  ok(a4?.notes?.some((n) => n.body === "毛布 （電話） へ連絡、（メール）"), "B6 追記メモの電話・メールを伏せる");
+  ok(!RAW.some((x) => JSON.stringify(res).includes(x)), "B6 list_reservations の応答（文字の部分も）に電話・メールの生の値なし");
+  const tv = await body(await rpc("tools/call", { name: "list_turnovers", arguments: { date: day(5) } }, TK));
+  ok(tv.result.structuredContent.days[0].items.find((i) => i.property === "A棟")?.prep?.some((p) => p.body === "毛布 （電話） へ連絡、（メール）")
+    && !RAW.some((x) => JSON.stringify(tv).includes(x)), "B6 list_turnovers の準備も伏せる");
   res = await body(await rpc("tools/call", { name: "list_turnovers", arguments: { date: day(5) } }, TK));
   const aT = res.result.structuredContent.days[0].items.find((i) => i.property === "A棟");
   ok(aT?.same_day === true, "list_turnovers 当日入れ替え（OUT→IN）が分かる");

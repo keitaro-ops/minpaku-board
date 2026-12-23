@@ -8,7 +8,7 @@ export async function POST(req) {
   try { b = await req.json(); } catch { return Response.json({ error: "invalid_client_metadata" }, { status: 400 }); }
   try {
     const r = await registerClient(db(), b || {});
-    if (r.error) return Response.json({ error: r.error }, { status: 400 });
+    if (r.error) return Response.json({ error: r.error }, { status: r.status || 400 });
     return Response.json({ ...r, token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"], client_id_issued_at: Math.floor(Date.now() / 1000) }, { status: 201 });
   } catch (e) { console.error("oauth register", e?.code || e?.name); return Response.json({ error: "server_error" }, { status: 500 }); }

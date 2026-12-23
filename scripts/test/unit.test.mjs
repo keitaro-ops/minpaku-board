@@ -63,3 +63,31 @@ test("期間の確かめ（C2）", () => {
   assert.notEqual(t.checkRange("2026-02-30", "2026-03-02"), null);
   assert.notEqual(t.checkRange(undefined, "2026-03-02"), null);
 });
+
+test("本文の電話・メールを伏せる（B6）", () => {
+  const cases = [
+    ["TEL 090-1234-5678 まで", "TEL （電話） まで"], ["03(1234)5678", "（電話）"], ["(03)1234-5678", "（電話）"],
+    ["+81 90 1234 5678", "（電話）"], ["０９０－１２３４－５６７８", "（電話）"], ["09012345678に", "（電話）に"],
+    ["taro.y@example.co.jp", "（メール）"], ["taro＠gmail.com", "（メール）"], ["確認番号 1234567890123456", "確認番号 （番号）"],
+    // 伏せないもの
+    ["IN 12時 早入り 2026-12-23 15:00", "IN 12時 早入り 2026-12-23 15:00"], ["IN 12/24 15:00-16:00", "IN 12/24 15:00-16:00"],
+    ["大人2・子1", "大人2・子1"], ["ブランケット2枚", "ブランケット2枚"], ["0時チェックイン", "0時チェックイン"], ["", ""],
+  ];
+  for (const [i, want] of cases) assert.equal(t.maskContact(i), want, i);
+  assert.equal(t.maskContact(null), null);
+});
+
+test("本番では MCP_BASE_URL が無いと未設定扱い（レビュー指摘1）", () => {
+  const keep = { ...process.env };
+  Object.assign(process.env, { MCP_ALLOWED_EMAIL: "tamura@taft.co.jp", GOOGLE_CLIENT_ID: "c", GOOGLE_CLIENT_SECRET: "s" });
+  try {
+    delete process.env.VERCEL_ENV; delete process.env.MCP_BASE_URL;
+    assert.equal(o.configured(), true);
+    process.env.VERCEL_ENV = "production";
+    assert.equal(o.configured(), false);
+    process.env.MCP_BASE_URL = "http://minpaku-board.vercel.app";
+    assert.equal(o.configured(), false);
+    process.env.MCP_BASE_URL = "https://minpaku-board.vercel.app";
+    assert.equal(o.configured(), true);
+  } finally { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); }
+});

@@ -35,6 +35,7 @@ export async function GET(req) {
   g.searchParams.set("nonce", nonce);
   g.searchParams.set("hd", c.allowedHd);
   g.searchParams.set("login_hint", c.allowedEmail);
-  g.searchParams.set("prompt", "select_account");
+  // 毎回 Google の同意画面を出す（1クリックでコードが出ないように。レビュー指摘5）
+  g.searchParams.set("prompt", "consent select_account");
   return Response.redirect(g.toString(), 302);
 }

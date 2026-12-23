@@ -33,7 +33,8 @@ node --test scripts/test/unit.test.mjs >"$LOG/unit.log" 2>&1 || { tail -40 "$LOG
 echo "OK: 単体テスト"
 
 node scripts/test/integration.mjs >"$LOG/it.log" 2>&1; rc=$?
-if [ $rc -eq 3 ]; then echo "未実行: 結合テスト（PostgreSQL のサーバーが無い）"
+if [ $rc -eq 3 ] && [ -n "${CI:-}" ]; then fail "結合テストが未実行（CI では PostgreSQL が要る）"
+elif [ $rc -eq 3 ]; then echo "未実行: 結合テスト（PostgreSQL のサーバーが無い）。合格ではなく『結合テスト未実行』として報告すること"
 elif [ $rc -ne 0 ]; then grep -E '^NG' "$LOG/it.log" >&2; tail -3 "$LOG/it.log" >&2; fail "結合テスト"
 else tail -1 "$LOG/it.log"; fi
 

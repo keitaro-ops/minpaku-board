@@ -3,8 +3,24 @@
 // 返さないもの：ゲスト名（guest_counts / change_flags）、ゲストのメッセージ本文（parking_messages.text）、
 //   iCal の summary / res_url、料金・単価・請求、Webhook / iCal の URL、清掃・点検の自由記述メモ。
 // 返すもの（田村さんの決定）：予約コード、予約の1行メモ（memo_status）と追記メモ（reservation_notes）の本文。
+//   ただし本文の中の電話番号・メールアドレスの形は maskContact で伏せる（2026-12-23）。
 import { PARKING_BUILDINGS, buildingOf, contactOf } from "../parking.mjs";
 import { ensureNotesTable } from "../notes.mjs";
+
+// 本文の中の電話番号・メールアドレスの形は伏せて返す（田村さんの決定 2026-12-23）。
+// メール：xxx@yyy.zz（全角の＠も）。
+// 電話：0 か +（国番号）で始まり、数字を10〜13けた含み、区切り（- ‐ ー − ( ) 空白 .）だけでつながったもの。
+// 区切りのない10けた以上の数字の並び（確認番号など）も「（番号）」に伏せる。日付・時刻（2026-12-23 15:00 など）は伏せない。
+const EMAIL_RE = /[A-Za-z0-9._%+\-]+[@＠][A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}/g;
+const PHONE_RE = /(?:[+＋][0-9０-９]{1,3}[\s\-‐－ー−]?|(?<![0-9０-９])[(（]?[0０])[0-9０-９\s\-‐－ー−().（）]{7,18}[0-9０-９]/g;
+const LONG_RE = /(?<![0-9０-９])[0-9０-９]{10,}/g;
+const digitsIn = (x) => (x.match(/[0-9０-９]/g) || []).length;
+export function maskContact(v) {
+  if (typeof v !== "string" || !v) return v;
+  return v.replace(EMAIL_RE, "（メール）")
+    .replace(PHONE_RE, (m) => { const n = digitsIn(m); return n >= 10 && n <= 13 ? "（電話）" : m; })
+    .replace(LONG_RE, "（番号）");
+}
 
 export const MAX_SPAN_DAYS = 62;
 const DAY = 86400000;
@@ -61,7 +77,7 @@ export async function fetchReservations(sql, { from, to, property }) {
   const cfSet = new Set(cf.map((x) => x.res_code));
   const nKey = new Map(), nCode = new Map();
   for (const n of notes) {
-    const v = { kind: n.kind, body: n.body, task_status: n.task_status, author: n.author, created_at: n.created_at };
+    const v = { kind: n.kind, body: maskContact(n.body), task_status: n.task_status, author: maskContact(n.author), created_at: n.created_at };
     if (n.res_code) { if (!nCode.has(n.res_code)) nCode.set(n.res_code, []); nCode.get(n.res_code).push(v); }
     else { const k = key(n.property_name, n.check_in, n.check_out); if (!nKey.has(k)) nKey.set(k, []); nKey.get(k).push(v); }
   }
@@ -86,7 +102,7 @@ export async function fetchReservations(sql, { from, to, property }) {
         adults: gmv ? gmv.adults : g ? g.adults : null, children: gmv ? gmv.children : g ? g.children : null,
         parking: pkM.get(k) ?? false, info_submitted: ciM.get(k) ?? false, ready: rdM.get(k) ?? false,
         cleaning_status: clM.get(k) || "unrequested", changed: code ? cfSet.has(code) : false,
-        memo: mmM.get(k) ?? "", notes: [...(nKey.get(k) || []), ...(code ? nCode.get(code) || [] : [])],
+        memo: maskContact(mmM.get(k) ?? ""), notes: [...(nKey.get(k) || []), ...(code ? nCode.get(code) || [] : [])],
       });
     }
   }

@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 export const CODE_TTL_S = 600;
 export const ACCESS_TTL_S = 3600;
 export const REFRESH_TTL_S = 30 * 86400;
+export const REFRESH_GRACE_S = 10;
 export const SCOPE = "board.read";
 const AT_PREFIX = "mcp_at_";
 const RT_PREFIX = "mcp_rt_";
@@ -23,8 +24,10 @@ export function cfg() {
     secret: process.env.MCP_TOKEN_SECRET || "",
   };
 }
+// 本番（Vercel の production）では MCP_BASE_URL も必須（Host / X-Forwarded-Host を信用しないため。レビュー指摘1）。
 export function configured() {
   const c = cfg();
+  if (process.env.VERCEL_ENV === "production" && !/^https:\/\/[^/]+/.test(String(process.env.MCP_BASE_URL || ""))) return false;
   return !!(c.allowedEmail && c.allowedHd && c.googleClientId && c.googleClientSecret && c.secret.length >= 32);
 }
 
@@ -135,10 +138,15 @@ export async function ensureOAuthTables(sql) {
   ensured = true;
 }
 
+// 登録の上限（認証なしの口なので、行が際限なく増えないようにする。レビュー指摘2）。古い行は消さず、上限で断る。
+export const REGISTER_PER_HOUR = 20;
+export const REGISTER_TOTAL = 500;
 export async function registerClient(sql, { redirect_uris, client_name }) {
   if (!Array.isArray(redirect_uris) || !redirect_uris.length || redirect_uris.length > 5) return { error: "invalid_redirect_uri" };
-  if (!redirect_uris.every((u) => typeof u === "string" && redirectAllowed(u))) return { error: "invalid_redirect_uri" };
+  if (!redirect_uris.every((u) => typeof u === "string" && u.length <= 300 && redirectAllowed(u))) return { error: "invalid_redirect_uri" };
   await ensureOAuthTables(sql);
+  const [cnt] = await sql`select count(*)::int as total, count(*) filter (where created_at > now() - interval '1 hour')::int as hour from mcp_clients`;
+  if (cnt.hour >= REGISTER_PER_HOUR || cnt.total >= REGISTER_TOTAL) return { error: "too_many_clients", status: 429 };
   const client_id = "mcp_cl_" + b64u(crypto.randomBytes(16));
   const name = String(client_name || "").slice(0, 100);
   await sql`insert into mcp_clients (client_id, client_name, redirect_uris) values (${client_id}, ${name}, ${sql.json(redirect_uris)})`;
@@ -201,8 +209,11 @@ export async function refresh(sql, { refresh_token, client_id }) {
     returning client_id, email, family, scope`;
   if (!row) {
     // 失効済みのリフレッシュが再び来た＝漏れた恐れ。一族ごと失効。
-    const [old] = await sql`select family from mcp_tokens where token_hash = ${h} and kind = 'refresh'`;
-    if (old) await sql`update mcp_tokens set revoked_at = now() where family = ${old.family} and revoked_at is null`;
+    // ただし同じクライアントから回転の直後（REFRESH_GRACE_S 秒以内）に来たものは、同時の2重送信とみなして一族は残す（レビュー指摘3）。
+    const [old] = await sql`select family, client_id, (revoked_at > now() - make_interval(secs => ${REFRESH_GRACE_S})) as recent
+      from mcp_tokens where token_hash = ${h} and kind = 'refresh'`;
+    if (old && !(old.recent && old.client_id === client_id))
+      await sql`update mcp_tokens set revoked_at = now() where family = ${old.family} and revoked_at is null`;
     return bad("invalid_grant", "refresh_token");
   }
   if (row.client_id !== client_id) {
