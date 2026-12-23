@@ -12,9 +12,14 @@ const OPEN = ["/login", "/api/login", "/api/cron", "/api/inbound", "/api/cancell
 // 非GETで admin のみ許可するパス
 const ADMIN_ONLY = ["/api/settings", "/api/feeds", "/api/rename", "/api/webhooks", "/api/line/test"];
 
+// 画像最適化の口（/_next/image）は誰にも開けない（R-20261223-1）。next/image は使っていない。
+const IMAGE_OPTIMIZER = "/_next/image";
+
 export async function middleware(req) {
   const { pathname } = req.nextUrl;
   const method = req.method;
+  if (pathname === IMAGE_OPTIMIZER || pathname.startsWith(IMAGE_OPTIMIZER + "/"))
+    return new NextResponse("Not Found", { status: 404, headers: { "Cache-Control": "no-store", "X-Image-Optimizer": "disabled" } });
   if (OPEN.some((p) => pathname === p || pathname.startsWith(p + "/"))) return NextResponse.next();
 
   const token = req.cookies.get("rb_auth")?.value;
@@ -55,4 +60,5 @@ export async function middleware(req) {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+// _next/image も middleware を通す（上で 404 にするため）
+export const config = { matcher: ["/((?!_next/static|favicon.ico).*)"] };

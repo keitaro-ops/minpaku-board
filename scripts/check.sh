@@ -38,6 +38,10 @@ elif [ $rc -eq 3 ]; then echo "未実行: 結合テスト（PostgreSQL のサー
 elif [ $rc -ne 0 ]; then grep -E '^NG' "$LOG/it.log" >&2; tail -3 "$LOG/it.log" >&2; fail "結合テスト"
 else tail -1 "$LOG/it.log"; fi
 
+# 画像最適化の口（/_next/image）が止まっていること（R-20261223-1）
+node scripts/test/no-image-optimizer.mjs >"$LOG/img.log" 2>&1 || { grep -E '^NG' "$LOG/img.log" >&2; fail "画像最適化の口"; }
+tail -1 "$LOG/img.log"
+
 if [ -n "${BASE_URL:-}" ]; then
   node scripts/accept-mcp.mjs || fail "受け入れテスト（実URL）"
 fi
