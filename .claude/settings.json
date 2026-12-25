@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command",
+        "command": "n=$(cat .claude/.check_tries 2>/dev/null || echo 0); if bash scripts/check.sh >.claude/.check_last.log 2>&1; then rm -f .claude/.check_tries; exit 0; fi; n=$((n+1)); echo $n > .claude/.check_tries; tail -30 .claude/.check_last.log >&2; if [ $n -ge 3 ]; then echo 'check.sh が3回不合格のため停止（合格ではない）' >&2; rm -f .claude/.check_tries; exit 0; fi; exit 2" } ] }
+    ]
+  },
+  "permissions": { "deny": ["Bash(git push origin main*)", "Bash(git push * main*)", "Bash(git push * HEAD:main*)", "Bash(vercel --prod*)", "Bash(vercel deploy --prod*)"] }
+}
