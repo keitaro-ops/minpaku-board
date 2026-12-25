@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "../../../lib/db.mjs";
-import { loadAmounts, amountFor, splitNights, opGroup, GROUPS } from "../../../lib/amounts.mjs";
+import { loadAmounts, amountFor, splitNights, opGroup, isAssigned, GROUPS } from "../../../lib/amounts.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -53,6 +53,7 @@ export async function GET(req) {
     total[m] = fin(t);
   }
   const properties = Object.entries(prop).sort(([a], [b]) => a.localeCompare(b, "ja"))
-    .map(([name, p]) => ({ name, group: p.group, months: Object.fromEntries(months.map((m) => [m, fin(p.months[m] || empty())])) }));
-  return NextResponse.json({ months, definition: "宿泊料＝1泊料金＋清掃料（宿泊税抜き）、純額＝宿泊料−OTA手数料。月またぎは1泊ごとに按分。", groups, total, properties, missingCount: missing.length, missing });
+    .map(([name, p]) => ({ name, group: p.group, assigned: isAssigned(name, overrides), months: Object.fromEntries(months.map((m) => [m, fin(p.months[m] || empty())])) }));
+  return NextResponse.json({ months, definition: "宿泊料＝1泊料金＋清掃料（宿泊税抜き）、純額＝宿泊料−OTA手数料。月またぎは1泊ごとに按分。", groups, total, properties, missingCount: missing.length, missing,
+    unassigned: properties.filter((p) => !p.assigned).map((p) => ({ name: p.name, group: p.group })) });
 }

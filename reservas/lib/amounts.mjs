@@ -21,9 +21,12 @@ export async function ensureAmountTables(sql) {
     fetched_at timestamptz not null default now())`;
 }
 
-// 運営区分（田村 2026-12-17）：自主運営＝ルーブル全室・AJITO・オルセー・ブランシャール／
-// 管理1＝W23・ダイナ2室・洞爺湖・アーキヒルズ／管理2＝それ以外。設定 opGroups {物件名: 区分} で上書きできる。
+// 運営区分（田村さん 2026-12-25）：自主運営＝タフトまたはフライアーツで運営／管理1＝フライアーツのスタッフが運営・
+// フライアーツ管理／管理2＝それ以外の管理。物件ごとに物件の情報の画面で登録する（設定 opGroups {物件名: 区分}）。
+// 未登録の物件は、仮に名前で振り分ける（2026-12-17の決め方）。宿泊料タブに「未登録」として出す。
 export const GROUPS = ["自主運営", "管理1", "管理2"];
+export const GROUP_HELP = { "自主運営": "タフトまたはフライアーツで運営", "管理1": "フライアーツのスタッフが運営・フライアーツ管理", "管理2": "上記以外の管理" };
+export const isAssigned = (name, overrides = {}) => GROUPS.includes(overrides[name]);
 export function opGroup(name, overrides = {}) {
   if (overrides[name]) return overrides[name];
   const n = String(name || "");

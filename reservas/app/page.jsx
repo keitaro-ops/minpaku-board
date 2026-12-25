@@ -138,6 +138,7 @@ export default function Dashboard() {
   const [rates, setRates] = useState({});     // { "物件|vendorId": price }
   const [vendorModal, setVendorModal] = useState(false);
   const [billers, setBillers] = useState([]);
+  const [opGroups, setOpGroups] = useState({});
   const [billerModal, setBillerModal] = useState(false);
   const [propNotes, setPropNotes] = useState({});
   const [cleanSel, setCleanSel] = useState(null);
@@ -335,6 +336,7 @@ export default function Dashboard() {
   }
   async function loadBillers() {
     try { const r = await fetch("/api/billers"); if (r.ok) setBillers((await r.json()).billers || []); } catch {}
+    try { const r = await fetch("/api/opgroups", { cache: "no-store" }); if (r.ok) setOpGroups((await r.json()).assigned || {}); } catch {}
   }
   async function addBiller(name) {
     const r = await fetch("/api/billers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
@@ -414,10 +416,15 @@ export default function Dashboard() {
     if (next.length) pt[name] = next; else delete pt[name];
     savePropTags(pt);
   }
+  async function saveOpGroup(name, group) {
+    const r = await fetch("/api/opgroups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, group }) });
+    if (r.ok) setOpGroups((await r.json()).assigned || {});
+  }
   async function doRename(from, to) {
     to = (to || "").trim();
     if (!to || to === from) { setPropModal(null); return; }
     await fetch("/api/rename", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, to }) });
+    if (canEdit) { try { const r = await fetch("/api/opgroups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rename: { from, to } }) }); if (r.ok) setOpGroups((await r.json()).assigned || {}); } catch {} }
     const npt = { ...propTags };
     if (npt[from]) { npt[to] = Array.from(new Set([...(npt[to] || []), ...npt[from]])); delete npt[from]; }
     const no = order.map((n) => (n === from ? to : n));
@@ -772,7 +779,7 @@ export default function Dashboard() {
               onAddCleaning={canCleanEdit ? ((pn, date) => setCleanSel({ property_name: pn, date, kind: "inhouse", memo: "" })) : null}
               onEditCleaning={canCleanEdit ? ((c) => setCleanSel({ ...c })) : null} />
           ) : view === "revenue" && canEdit ? (
-            <RevenueView />
+            <RevenueView onSaveOpGroup={saveOpGroup} />
           ) : (
             <ListView rows={listRows} allRows={data} sort={sort} onSort={toggleSort} onSel={tapEnabled ? setSel : null} />
           )}
@@ -784,7 +791,7 @@ export default function Dashboard() {
         checked={checks.some((c) => c.property_name === cleanSel.property_name && c.date === cleanSel.date)} onToggleCheck={canEdit ? toggleCheck : null} />}
       {vendorModal && <VendorModal vendors={vendors} onAdd={addVendor} onUpdate={updateVendor} onReorder={reorderVendors} onClose={() => setVendorModal(false)} />}
       {billerModal && <VendorModal vendors={billers} onAdd={addBiller} onUpdate={updateBiller} onReorder={reorderBillers} onClose={() => setBillerModal(false)} title="請求先マスタ" placeholder="新しい請求先名" />}
-      {propModal && <PropertyModal p={propModal} tags={tags} propTags={propTags} onToggle={toggleTagForProp} onRename={doRename} onOpenTagModal={() => { setPropModal(null); setTagModal(true); }} onClose={() => setPropModal(null)} isAdmin={isAdmin} canEditNote={canEdit} note={(propNotes[propModal.name] || {}).note || ""} address={(propNotes[propModal.name] || {}).address || ""} billerId={(propNotes[propModal.name] || {}).biller_id || null} billers={billers} onSaveNote={saveNote} vendors={vendors} rates={rates} onSaveRate={saveRate} showRates={canEdit} />}
+      {propModal && <PropertyModal p={propModal} tags={tags} propTags={propTags} onToggle={toggleTagForProp} onRename={doRename} onOpenTagModal={() => { setPropModal(null); setTagModal(true); }} onClose={() => setPropModal(null)} isAdmin={isAdmin} canEditNote={canEdit} note={(propNotes[propModal.name] || {}).note || ""} address={(propNotes[propModal.name] || {}).address || ""} billerId={(propNotes[propModal.name] || {}).biller_id || null} billers={billers} onSaveNote={saveNote} vendors={vendors} rates={rates} onSaveRate={saveRate} showRates={canEdit} opGroup={opGroups[propModal.name] || ""} onSaveOpGroup={saveOpGroup} />}
       {tagModal && isAdmin && <TagModal tags={tags} propTags={propTags} props={baseProps} onClose={() => setTagModal(false)}
         saveTags={saveTags} savePropTags={savePropTags} />}
     </div>
@@ -968,7 +975,7 @@ function downloadCancelCsv(allRows) {
 // 宿泊料（月別）：自主運営・管理1・管理2。管理者・運用者のログインだけに出す（田村さん 2026-12-17）。宿泊料は清掃料込み・宿泊税抜き、
 // OTA控除後＝宿泊料−OTA手数料。金額は予約ごとに登録したもの（/api/revenue）。管理者・運用者だけ。
 const yen = (n) => (n || n === 0) ? Math.round(n).toLocaleString("ja-JP") : "—";
-function RevenueView() {
+function RevenueView({ onSaveOpGroup }) {
   const now = new Date();
   const fy0 = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
   const [fy, setFy] = useState(fy0);
@@ -976,12 +983,13 @@ function RevenueView() {
   const [err, setErr] = useState("");
   const [open, setOpen] = useState(null);
   const months = useMemo(() => Array.from({ length: 12 }, (_, i) => { const m = new Date(fy, 3 + i, 1); return `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, "0")}`; }), [fy]);
+  const [rev, setRev] = useState(0);
   useEffect(() => {
     let off = false; setD(null); setErr("");
     fetch(`/api/revenue?months=${months.join(",")}`, { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(r.status))
       .then((j) => { if (!off) setD(j); }).catch((e) => { if (!off) setErr(`読み込めませんでした（${e}）`); });
     return () => { off = true; };
-  }, [months]);
+  }, [months, rev]);
   const sum = (a, b) => ({ nights: a.nights + b.nights, missingNights: a.missingNights + b.missingNights, revenue: a.revenue + b.revenue, net: a.net + b.net });
   const cell = (x) => x && x.nights ? (
     <><td className="mono r">{yen(x.revenue)}</td><td className="mono r">{yen(x.net)}</td></>
@@ -1002,6 +1010,20 @@ function RevenueView() {
       <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。区分は自主運営・管理1・管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
       {err && <div className="need">{err}</div>}
       {!d && !err && <div className="muted">読み込み中…</div>}
+      {d && d.unassigned?.length > 0 && (
+        <div style={{ border: "1px solid #F5C26B", background: "#FFF8EB", borderRadius: 10, padding: 10, margin: "4px 0 10px" }}>
+          <b style={{ fontSize: 13 }}>運営区分が未登録の物件 {d.unassigned.length}件</b>
+          <span className="muted" style={{ fontSize: 12 }}>（いまは仮の区分で集計しています。選ぶとすぐ反映）</span>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(140px, 220px) minmax(200px, 360px)", gap: 6, marginTop: 8, alignItems: "center" }}>
+            {d.unassigned.map((u) => (
+              <Fragment key={u.name}>
+                <span style={{ fontSize: 13 }}>{u.name}<span className="muted">（仮：{u.group}）</span></span>
+                <OpGroupSelect style={{ margin: 0 }} value="" onChange={async (g) => { if (!g) return; await onSaveOpGroup(u.name, g); setRev((x) => x + 1); }} />
+              </Fragment>
+            ))}
+          </div>
+        </div>
+      )}
       {d && (
         <table className="lst rev-t">
           <thead>
@@ -1023,7 +1045,7 @@ function RevenueView() {
                     const x = p.months[m];
                     return (
                       <tr key={m + p.name} className="rev-sub">
-                        <td>　{p.name}<span className="muted">（{p.group}）</span></td>
+                        <td>　{p.name}<span className="muted">（{p.group}{p.assigned ? "" : "・未登録"}）</span></td>
                         <td colSpan={6}></td>
                         <td className="mono r">{yen(x.revenue)}</td><td className="mono r">{yen(x.net)}</td>
                         <td className="mono r">{x.nights}</td>
@@ -1613,7 +1635,16 @@ function TagModal({ tags, propTags, props, onClose, saveTags, savePropTags }) {
   );
 }
 
-function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, onClose, isAdmin, canEditNote, note, address, billerId, billers, onSaveNote, vendors, rates, onSaveRate, showRates }) {
+const OP_GROUPS = [["自主運営", "タフトまたはフライアーツで運営"], ["管理1", "フライアーツのスタッフが運営・フライアーツ管理"], ["管理2", "上記以外の管理"]];
+function OpGroupSelect({ value, onChange, style }) {
+  return (
+    <select className="m-memo" style={style} value={value || ""} onChange={(e) => onChange(e.target.value)}>
+      <option value="">（未登録）</option>
+      {OP_GROUPS.map(([g, h]) => <option key={g} value={g}>{g}（{h}）</option>)}
+    </select>
+  );
+}
+function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, onClose, isAdmin, canEditNote, note, address, billerId, billers, onSaveNote, vendors, rates, onSaveRate, showRates, opGroup, onSaveOpGroup }) {
   const [newName, setNewName] = useState(p.name);
   const [noteVal, setNoteVal] = useState(note || "");
   const [addrVal, setAddrVal] = useState(address || "");
@@ -1660,6 +1691,14 @@ function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, 
           </select>
         ) : (
           <div style={{ fontSize: 13.5, color: "#344054" }}>{billerName || "（未設定）"}</div>
+        )}
+
+        {showRates && (
+          <>
+            <div className="m-clean-t" style={{ marginTop: 16 }}>運営区分</div>
+            <OpGroupSelect value={opGroup} onChange={(g) => onSaveOpGroup(p.name, g)} />
+            <p className="hint2" style={{ marginTop: 6 }}>宿泊料タブの区分に使います。管理者・運用者だけに表示（清掃の担当者には出ません）。</p>
+          </>
         )}
 
         {showRates && (

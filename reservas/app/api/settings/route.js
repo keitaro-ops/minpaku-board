@@ -10,12 +10,13 @@ export async function GET() {
   return NextResponse.json({ settings: row?.data || {} });
 }
 
+// 送られてきた項目だけを上書きし、ほかの項目（運営区分 opGroups など）は残す（2026-12-25）。
 export async function PUT(req) {
   const b = await req.json().catch(() => ({}));
   const data = b && typeof b === "object" ? b : {};
   const sql = db();
   await sql`
     insert into board_settings (id, data, updated_at) values (1, ${sql.json(data)}, now())
-    on conflict (id) do update set data = excluded.data, updated_at = now()`;
+    on conflict (id) do update set data = board_settings.data || excluded.data, updated_at = now()`;
   return NextResponse.json({ ok: true });
 }
