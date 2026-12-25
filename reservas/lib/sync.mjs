@@ -120,6 +120,13 @@ async function runSyncLocked(sql) {
             continue;   // Bookingの長期ブロックは既存があれば触らない
           }
         } else {
+          // Bookingの iCal は滞在中の予約のチェックイン日を「今日」にずらして出す。同じ物件・同じチェックアウトで
+          // もっと前に始まった予約が既にあれば同じ滞在なので、ずれた版は入れない（重複が毎日増えていた 2026-12-25）。
+          if (r.platform === "booking") {
+            const same = await tx`select 1 from reservations where property_name = ${r.propertyName}
+                     and platform = 'booking' and type = 'booking' and check_out = ${co}::date and check_in < ${ci}::date limit 1`;
+            if (same.length) continue;
+          }
           await tx`delete from reservations where property_name = ${r.propertyName}
                    and platform = ${r.platform} and type = 'booking'
                    and check_in = ${ci}::date and check_in <= ${today}::date`;
@@ -133,6 +140,16 @@ async function runSyncLocked(sql) {
       }
     }
   });
+
+  // 上のずれた版がこれまでに溜まった分の掃除：Bookingの予約で、同じ物件・同じチェックアウトの、
+  // もっと前に始まった予約があるものは消す（同じ滞在の重複）。
+  let shiftedRemoved = 0;
+  try {
+    const del = await sql`delete from reservations r where r.platform = 'booking' and r.type = 'booking'
+      and exists (select 1 from reservations o where o.property_name = r.property_name and o.platform = 'booking'
+        and o.type = 'booking' and o.check_out = r.check_out and o.check_in < r.check_in)`;
+    shiftedRemoved = del.count || 0;
+  } catch (e) { errors.push({ feed: "booking_shift_cleanup", error: String(e.message || e) }); }
 
   // ブロック使用履歴の恒久保存（追記のみ・消さない）。
   // 目的: オーナー使用ブロック等は iCal から落ちたり掃除で消えると履歴が残らないため、
@@ -281,7 +298,7 @@ async function runSyncLocked(sql) {
   } catch {}
 
   const [{ count }] = await sql`select count(*)::int as count from reservations`;
-  return { feeds: feedRows.length, reservations: count, updatedUpcoming: upcoming.length, parkingRemoved, ghostRemoved, conflictsNew, errors };
+  return { feeds: feedRows.length, reservations: count, updatedUpcoming: upcoming.length, parkingRemoved, ghostRemoved, shiftedRemoved, conflictsNew, errors };
 }
 
 // ── ダブルブッキング検知（iCal検知 ＋ メール照合）───────────────────────────────
