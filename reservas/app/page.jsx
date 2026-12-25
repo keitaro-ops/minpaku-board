@@ -984,8 +984,10 @@ function RevenueView({ onSaveOpGroup }) {
   const [open, setOpen] = useState(null);
   const months = useMemo(() => Array.from({ length: 12 }, (_, i) => { const m = new Date(fy, 3 + i, 1); return `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, "0")}`; }), [fy]);
   const [rev, setRev] = useState(0);
+  const [pending, setPending] = useState({});
+  const [applying, setApplying] = useState(false);
   useEffect(() => {
-    let off = false; setD(null); setErr("");
+    let off = false; setErr("");
     fetch(`/api/revenue?months=${months.join(",")}`, { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(r.status))
       .then((j) => { if (!off) setD(j); }).catch((e) => { if (!off) setErr(`読み込めませんでした（${e}）`); });
     return () => { off = true; };
@@ -1013,14 +1015,23 @@ function RevenueView({ onSaveOpGroup }) {
       {d && d.unassigned?.length > 0 && (
         <div style={{ border: "1px solid #F5C26B", background: "#FFF8EB", borderRadius: 10, padding: 10, margin: "4px 0 10px" }}>
           <b style={{ fontSize: 13 }}>運営区分が未登録の物件 {d.unassigned.length}件</b>
-          <span className="muted" style={{ fontSize: 12 }}>（いまは仮の区分で集計しています。選ぶとすぐ反映）</span>
+          <span className="muted" style={{ fontSize: 12 }}>（いまは仮の区分で集計しています。全部選んでから「反映」を押してください）</span>
           <div style={{ display: "grid", gridTemplateColumns: "minmax(140px, 220px) minmax(200px, 360px)", gap: 6, marginTop: 8, alignItems: "center" }}>
             {d.unassigned.map((u) => (
               <Fragment key={u.name}>
                 <span style={{ fontSize: 13 }}>{u.name}<span className="muted">（仮：{u.group}）</span></span>
-                <OpGroupSelect style={{ margin: 0 }} value="" onChange={async (g) => { if (!g) return; await onSaveOpGroup(u.name, g); setRev((x) => x + 1); }} />
+                <OpGroupSelect style={{ margin: 0 }} value={pending[u.name] || ""} onChange={(g) => setPending((x) => { const n = { ...x }; if (g) n[u.name] = g; else delete n[u.name]; return n; })} />
               </Fragment>
             ))}
+          </div>
+          <div style={{ marginTop: 10, display: "flex", gap: 8, alignItems: "center" }}>
+            <button className="tg-addbtn" style={{ width: "auto" }} disabled={!Object.keys(pending).length || applying}
+              onClick={async () => {
+                setApplying(true);
+                try { for (const [name, g] of Object.entries(pending)) await onSaveOpGroup(name, g); setPending({}); setRev((x) => x + 1); }
+                finally { setApplying(false); }
+              }}>{applying ? "反映中…" : `反映（${Object.keys(pending).length}件）`}</button>
+            {Object.keys(pending).length > 0 && !applying && <button className="ghost" style={{ width: "auto" }} onClick={() => setPending({})}>選んだ内容を取り消す</button>}
           </div>
         </div>
       )}
