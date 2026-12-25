@@ -1009,7 +1009,7 @@ function RevenueView({ onSaveOpGroup }) {
         <strong style={{ margin: "0 10px" }}>{fy}年度（{fy}年4月〜{fy + 1}年3月）</strong>
         <button className="ghost" onClick={() => setFy(fy + 1)}>{fy + 1}年度 ›</button>
       </div>
-      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。区分は自主運営・管理1・管理2。金額が未登録の予約は0円で数え、「未登録」に泊数を出します。</p>
+      <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>宿泊料＝清掃料込み・宿泊税抜き／OTA控除後＝宿泊料−OTA手数料。月またぎは泊数で按分。区分は自主運営・管理1・管理2。金額がまだ入っていない予約は0円で数え、「金額未取得」に泊数を出します。</p>
       {err && <div className="need">{err}</div>}
       {!d && !err && <div className="muted">読み込み中…</div>}
       {d && d.unassigned?.length > 0 && (
@@ -1038,7 +1038,7 @@ function RevenueView({ onSaveOpGroup }) {
       {d && (
         <table className="lst rev-t">
           <thead>
-            <tr><th rowSpan={2}>月</th><th colSpan={2}>自主運営</th><th colSpan={2}>管理1</th><th colSpan={2}>管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2}>未登録</th></tr>
+            <tr><th rowSpan={2}>月</th><th colSpan={2}>自主運営</th><th colSpan={2}>管理1</th><th colSpan={2}>管理2</th><th colSpan={2}>合計</th><th rowSpan={2}>泊数</th><th rowSpan={2} title="金額がまだボードに入っていない予約の泊数">金額未取得</th></tr>
             <tr>{[0, 1, 2, 3].map((i) => <Fragment key={i}><th>宿泊料</th><th>OTA控除後</th></Fragment>)}</tr>
           </thead>
           <tbody>
@@ -1056,7 +1056,7 @@ function RevenueView({ onSaveOpGroup }) {
                     const x = p.months[m];
                     return (
                       <tr key={m + p.name} className="rev-sub">
-                        <td>　{p.name}<span className="muted">（{p.group}{p.assigned ? "" : "・未登録"}）</span></td>
+                        <td>　{p.name}<span className="muted">（{p.group}{p.assigned ? "" : "・区分未登録"}）</span></td>
                         <td colSpan={6}></td>
                         <td className="mono r">{yen(x.revenue)}</td><td className="mono r">{yen(x.net)}</td>
                         <td className="mono r">{x.nights}</td>
