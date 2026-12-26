@@ -9,6 +9,8 @@ async function tokenFor(role) {
 const OPEN = ["/login", "/api/login", "/api/cron", "/api/inbound", "/api/cancellations", "/api/today", "/api/line/webhook", "/api/line/morning", "/api/amounts/stage"];
 // 非GETで admin のみ許可するパス
 const ADMIN_ONLY = ["/api/settings", "/api/feeds", "/api/rename", "/api/webhooks", "/api/line/test"];
+// 読むのも admin だけのパス（通知先URL・iCal の URL を返すため。2026-12-26）
+const ADMIN_READ = ["/api/feeds", "/api/webhooks"];
 
 // 画像最適化の口（/_next/image）は誰にも開けない（R-20261223-1）。next/image は使っていない。
 const IMAGE_OPTIMIZER = "/_next/image";
@@ -30,6 +32,15 @@ export async function middleware(req) {
   if (!role) {
     if (pathname.startsWith("/api/")) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
     const url = req.nextUrl.clone(); url.pathname = "/login"; return NextResponse.redirect(url);
+  }
+
+  // 物件・iCal・通知先の設定ページと、その URL を返す API は管理者のみ（GETも含め制限）
+  if (role !== "admin") {
+    if (pathname === "/settings" || pathname.startsWith("/settings/")) {
+      const url = req.nextUrl.clone(); url.pathname = "/"; return NextResponse.redirect(url);
+    }
+    if (ADMIN_READ.some((p) => pathname === p || pathname.startsWith(p + "/")))
+      return NextResponse.json({ error: "権限がありません（管理者のみ）" }, { status: 403 });
   }
 
   // 清掃費集計ページは管理者・運用者のみ

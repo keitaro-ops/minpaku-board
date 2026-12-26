@@ -16,4 +16,6 @@ echo "OK: npm ci・next build"
 cd "$ROOT"
 node scripts/test/no-image-optimizer.mjs >"$LOG/img.log" 2>&1 || { grep -E '^NG' "$LOG/img.log" >&2; fail "画像最適化の口"; }
 tail -1 "$LOG/img.log"
+node scripts/test/admin-only-urls.mjs >"$LOG/adm.log" 2>&1 || { grep -E '^NG' "$LOG/adm.log" >&2; fail "管理者だけの口"; }
+tail -1 "$LOG/adm.log"
 echo "OK: check.sh 合格"
