@@ -10,8 +10,8 @@ import { ensureConflictTable, recordConflict, detectEmailConflicts, flushPending
 // 二度と上書きされないため、分割済みの件数がそのまま固定される。
 // 同期を同時に2本走らせない（Apps Script・GitHub・画面のボタンが重なっても予約が二重に入らないように）。
 // 接続プール越しでも効くよう、advisory lock ではなく1行のテーブルで「使用中（期限つき）」を持つ。
-// 期限（3分）を過ぎた使用中は、落ちた実行の残りとみなして取り直せる。
-const LOCK_SECONDS = 180;
+// 期限（6分。口の上限 maxDuration 300秒より長くする）を過ぎた使用中は、落ちた実行の残りとみなして取り直せる。
+const LOCK_SECONDS = 360;
 async function acquireSyncLock(sql) {
   await sql`create table if not exists sync_lock (id int primary key, locked_until timestamptz not null default 'epoch', holder text)`;
   await sql`insert into sync_lock (id) values (1) on conflict (id) do nothing`;

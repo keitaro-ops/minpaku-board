@@ -16,4 +16,6 @@ echo "OK: npm ci・next build"
 cd "$ROOT"
 node scripts/test/no-image-optimizer.mjs >"$LOG/img.log" 2>&1 || { grep -E '^NG' "$LOG/img.log" >&2; fail "画像最適化の口"; }
 tail -1 "$LOG/img.log"
+node scripts/test/sync-time-limit.mjs >"$LOG/lim.log" 2>&1 || { grep -E '^NG' "$LOG/lim.log" >&2; fail "同期の時間の上限"; }
+tail -1 "$LOG/lim.log"
 echo "OK: check.sh 合格"
