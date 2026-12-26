@@ -32,7 +32,20 @@ export async function runSync() {
   finally { await releaseSyncLock(sql, holder); }
 }
 
+// 段ごとの所要秒数を測る（ログには段の名前と秒数だけを出す。ゲストの情報や URL は出さない）。
+function stageTimer() {
+  const t0 = Date.now();
+  let last = t0;
+  const seconds = {};
+  return {
+    seconds,
+    mark(name) { const now = Date.now(); seconds[name] = Math.round((now - last) / 100) / 10; last = now; },
+    total() { return Math.round((Date.now() - t0) / 100) / 10; },
+  };
+}
+
 async function runSyncLocked(sql) {
+  const T = stageTimer();
   const feedRows = await sql`select * from feeds where active = true`;
 
   const feeds = [];
@@ -55,6 +68,7 @@ async function runSyncLocked(sql) {
     })
   );
 
+  T.mark("iCalの取得");
   const merged = mergeFeeds(feeds);
   // 「今日」は日本時間(JST)で判定（UTCだと日本の未明に前日扱いになりズレる）
   const jstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
@@ -97,48 +111,10 @@ async function runSyncLocked(sql) {
       }));
       await tx`insert into reservations ${tx(payload)}`;
     }
-    // 直前（直近31日の過去）予約の反映：従来の「無いものだけ追加」から「置換」に変更し、
-    // 延長・変更で旧版が残り重なっていく蓄積を防ぐ。※未来予約の削除ロジックには触れない。
-    //  - 予約(booking): 同一(物件・チェックイン・サイト)の過去版を消して現版に更新
-    //  - Airbnbのブロック: 同一物件で重なる過去ブロックを消して現版に（シフトした予約不可枠の蓄積を防ぐ）
-    //  - Bookingのブロック(長期): 保守的に、未存在のときだけ追加（実予約の可能性があるため消さない）
-    if (recentCurrent.length && okProps.length) {
-      const existing = await tx`
-        select property_name, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co
-        from reservations
-        where check_in <= ${today}::date and check_in >= ${floor}::date and property_name in ${tx(okProps)}`;
-      const seen = new Set(existing.map((x) => `${x.property_name}|${x.ci}|${x.co}`));
-      for (const r of recentCurrent) {
-        const ci = r.checkIn.toISOString().slice(0, 10);
-        const co = r.checkOut.toISOString().slice(0, 10);
-        if (r.type === "block") {
-          if (r.platform === "airbnb") {
-            await tx`delete from reservations where property_name = ${r.propertyName}
-                     and type = 'block' and platform = 'airbnb'
-                     and check_in <= ${today}::date and check_in < ${co}::date and check_out > ${ci}::date`;
-          } else if (seen.has(`${r.propertyName}|${ci}|${co}`)) {
-            continue;   // Bookingの長期ブロックは既存があれば触らない
-          }
-        } else {
-          // Bookingの iCal は滞在中の予約のチェックイン日を「今日」にずらして出す。同じ物件・同じチェックアウトで
-          // もっと前に始まった予約が既にあれば同じ滞在なので、ずれた版は入れない（重複が毎日増えていた 2026-12-25）。
-          if (r.platform === "booking") {
-            const same = await tx`select 1 from reservations where property_name = ${r.propertyName}
-                     and platform = 'booking' and type = 'booking' and check_out = ${co}::date and check_in < ${ci}::date limit 1`;
-            if (same.length) continue;
-          }
-          await tx`delete from reservations where property_name = ${r.propertyName}
-                   and platform = ${r.platform} and type = 'booking'
-                   and check_in = ${ci}::date and check_in <= ${today}::date`;
-        }
-        await tx`insert into reservations ${tx([{
-          property_name: r.propertyName, area: r.area || "", platform: r.platform, type: r.type,
-          check_in: ci, check_out: co, nights: r.nights,
-          res_code: r.resCode || null, res_url: r.resUrl || null, summary: r.summary || null,
-        }])}`;
-        addedLate++;
-      }
-    }
+    T.mark("明日以降の入れ替え");
+    // 直前（直近31日の過去）予約の反映（決まりは reconcileRecent の説明のとおり）。
+    addedLate = await reconcileRecent(tx, { recentCurrent, okProps, today, floor });
+    T.mark("直近31日の反映");
   });
 
   // 上のずれた版がこれまでに溜まった分の掃除：Bookingの予約で、同じ物件・同じチェックアウトの、
@@ -150,6 +126,7 @@ async function runSyncLocked(sql) {
         and o.type = 'booking' and o.check_out = r.check_out and o.check_in < r.check_in)`;
     shiftedRemoved = del.count || 0;
   } catch (e) { errors.push({ feed: "booking_shift_cleanup", error: String(e.message || e) }); }
+  T.mark("ずれた版の掃除");
 
   // ブロック使用履歴の恒久保存（追記のみ・消さない）。
   // 目的: オーナー使用ブロック等は iCal から落ちたり掃除で消えると履歴が残らないため、
@@ -183,6 +160,7 @@ async function runSyncLocked(sql) {
         on conflict (property_name, platform, check_in, check_out) do nothing`;
     }
   } catch (e) { errors.push({ feed: "block_history", error: String(e.message || e) }); }
+  T.mark("ブロックの履歴");
 
   // --- Airbnbキャンセル記録 ---
   // 前回まであって今回のiCalから消えたAirbnb予約（区分=予約）を、削除せず status='cancelled' として残す。
@@ -238,6 +216,7 @@ async function runSyncLocked(sql) {
       }
     }
   } catch (e) { errors.push({ feed: "airbnb_cancellations", error: String(e.message || e) }); }
+  T.mark("Airbnbのキャンセル記録");
 
   // 当日・滞在中のAirbnb予約のキャンセルをボードから外す。
   // チェックイン <= 今日 の行は上の入れ替えの対象外（確定保持）なので、キャンセルされても残っていた。
@@ -259,6 +238,7 @@ async function runSyncLocked(sql) {
       ghostRemoved = del.count || 0;
     }
   } catch (e) { errors.push({ feed: "ghost_cleanup", error: String(e.message || e) }); }
+  T.mark("滞在中のキャンセルの掃除");
 
   // キャンセル等で予約が消えた🚗を外す。
   // iCalの一時的な欠落で消さないよう、「予約が見えない状態が1時間以上続いた」ものだけ削除する。
@@ -281,6 +261,7 @@ async function runSyncLocked(sql) {
       parkingRemoved = del.count || 0;
     } catch (e) { errors.push({ feed: "parking_cleanup", error: String(e.message || e) }); }
   }
+  T.mark("駐車場の掃除");
 
   // ダブルブッキングの可能性を検知し、新規のみ Google Chat へ通知
   let conflictsNew = 0;
@@ -290,6 +271,7 @@ async function runSyncLocked(sql) {
     if (fl.failed) errors.push({ feed: "conflict_notify", error: `二重予約の通知 ${fl.failed}件が送れず（次の同期で再送）: ${fl.failedProps.join(", ")}` });
   }
   catch (e) { errors.push({ feed: "conflict_detect", error: String(e.message || e) }); }
+  T.mark("二重予約の検知と通知");
 
   // 同期ログ（異常な大量削除に後から気づけるよう記録）
   try {
@@ -298,7 +280,75 @@ async function runSyncLocked(sql) {
   } catch {}
 
   const [{ count }] = await sql`select count(*)::int as count from reservations`;
-  return { feeds: feedRows.length, reservations: count, updatedUpcoming: upcoming.length, parkingRemoved, ghostRemoved, shiftedRemoved, conflictsNew, errors };
+  T.mark("記録");
+  const timings = { ...T.seconds, 合計: T.total() };
+  console.log("[sync] 段ごとの秒数 " + JSON.stringify(timings));
+  return { feeds: feedRows.length, reservations: count, updatedUpcoming: upcoming.length, parkingRemoved, ghostRemoved, shiftedRemoved, conflictsNew, errors, timings };
+}
+
+// 直前（直近31日の過去）予約の反映。チェックインが「今日以前」でも、iCal に出ている版を DB に入れる。
+//  - 予約(booking): 同一(物件・チェックイン・サイト)の過去版を消して現版に更新
+//  - Airbnbのブロック: 同一物件で重なる過去ブロックを消して現版に（シフトした予約不可枠の蓄積を防ぐ）
+//  - Bookingのブロック(長期): 保守的に、未存在のときだけ追加（実予約の可能性があるため消さない）
+//  - Bookingの iCal は滞在中の予約のチェックイン日を「今日」にずらして出す。同じ物件・同じチェックアウトで
+//    もっと前に始まった予約が既にあれば同じ滞在なので、ずれた版は入れない（2026-12-25）。
+// 以前は1件ずつ delete・select・insert していた（DBとの往復が件数×3回）。2026-12-27 から、
+// 関係する行を1回で読み、上の決まりを同じ順で手元で当てはめ、消す行と入れる行をまとめて書く（往復は最大3回）。
+// 結果は1件ずつの版と同じになる（scripts/test/sync-speed.mjs で突き合わせる）。戻り値は追加した件数（以前と同じ数え方）。
+export async function reconcileRecent(tx, { recentCurrent, okProps, today, floor }) {
+  if (!recentCurrent.length || !okProps.length) return 0;
+  // 1件ずつの版が触りうる行：今日以前に始まり、直近31日にかかる行（重なり・同じチェックアウト・同じチェックイン）
+  const rows = await tx`
+    select id, property_name, platform, type, to_char(check_in,'YYYY-MM-DD') as ci, to_char(check_out,'YYYY-MM-DD') as co
+    from reservations
+    where property_name in ${tx(okProps)} and check_in <= ${today}::date
+      and (check_out > ${floor}::date or check_in >= ${floor}::date)`;
+  // Bookingのブロックの「既存があれば触らない」は、反映を始める前の状態で判定する（以前と同じ）
+  const seen = new Set(rows.filter((x) => x.ci >= floor).map((x) => `${x.property_name}|${x.ci}|${x.co}`));
+  const byProp = new Map();   // 物件 → 今ある行（既存は id あり、今回足す行は id なし）
+  for (const x of rows) { if (!byProp.has(x.property_name)) byProp.set(x.property_name, []); byProp.get(x.property_name).push(x); }
+  const removeIds = [];
+  const drop = (list, pred) => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (!pred(list[i])) continue;
+      if (list[i].id != null) removeIds.push(list[i].id);
+      list.splice(i, 1);
+    }
+  };
+  let added = 0;
+  for (const r of recentCurrent) {
+    const ci = r.checkIn.toISOString().slice(0, 10);
+    const co = r.checkOut.toISOString().slice(0, 10);
+    if (!byProp.has(r.propertyName)) byProp.set(r.propertyName, []);
+    const list = byProp.get(r.propertyName);
+    if (r.type === "block") {
+      if (r.platform === "airbnb") {
+        drop(list, (x) => x.type === "block" && x.platform === "airbnb" && x.ci <= today && x.ci < co && x.co > ci);
+      } else if (seen.has(`${r.propertyName}|${ci}|${co}`)) {
+        continue;
+      }
+    } else {
+      if (r.platform === "booking"
+          && list.some((x) => x.platform === "booking" && x.type === "booking" && x.co === co && x.ci < ci)) continue;
+      drop(list, (x) => x.platform === r.platform && x.type === "booking" && x.ci === ci && x.ci <= today);
+    }
+    list.push({
+      id: null, seq: added, property_name: r.propertyName, platform: r.platform, type: r.type, ci, co,
+      row: {
+        property_name: r.propertyName, area: r.area || "", platform: r.platform, type: r.type,
+        check_in: ci, check_out: co, nights: r.nights,
+        res_code: r.resCode || null, res_url: r.resUrl || null, summary: r.summary || null,
+      },
+    });
+    added++;
+  }
+  if (removeIds.length) await tx`delete from reservations where id in ${tx(removeIds)}`;
+  // 入れる順は1件ずつの版と同じ（iCal を並べた順）
+  const insert = [];
+  for (const list of byProp.values()) for (const x of list) if (x.id == null) insert.push(x);
+  insert.sort((a, b) => a.seq - b.seq);
+  if (insert.length) await tx`insert into reservations ${tx(insert.map((x) => x.row))}`;
+  return added;
 }
 
 // ── ダブルブッキング検知（iCal検知 ＋ メール照合）───────────────────────────────
@@ -345,11 +395,11 @@ async function runConflictDetection(sql, today) {
   }
 
   // 3) どちらの検知にも出てこなくなったものは resolved（再発時に再通知できるように）
+  //    （1件ずつ update していたのを、まとめて1回にした 2026-12-27）
   const open = await sql`select conflict_key from booking_conflicts where resolved = false`;
-  for (const o of open) {
-    if (!current.has(o.conflict_key))
-      await sql`update booking_conflicts set resolved = true, resolved_at = now() where conflict_key = ${o.conflict_key}`;
-  }
+  const gone = open.map((o) => o.conflict_key).filter((k) => !current.has(k));
+  if (gone.length)
+    await sql`update booking_conflicts set resolved = true, resolved_at = now() where conflict_key in ${sql(gone)}`;
 
   // 4) 通知可能時間帯(JST 9:00–20:00)に、未通知の“現在も有効な”衝突だけ送信。
   //    20時以降に出たものは保留され、翌9時以降の実行で送られる（夜間に自己解決したものは送らない）。
