@@ -18,4 +18,6 @@ node scripts/test/no-image-optimizer.mjs >"$LOG/img.log" 2>&1 || { grep -E '^NG'
 tail -1 "$LOG/img.log"
 node scripts/test/admin-only-urls.mjs >"$LOG/adm.log" 2>&1 || { grep -E '^NG' "$LOG/adm.log" >&2; fail "管理者だけの口"; }
 tail -1 "$LOG/adm.log"
+node scripts/test/sync-time-limit.mjs >"$LOG/lim.log" 2>&1 || { grep -E '^NG' "$LOG/lim.log" >&2; fail "同期の時間の上限"; }
+tail -1 "$LOG/lim.log"
 echo "OK: check.sh 合格"
