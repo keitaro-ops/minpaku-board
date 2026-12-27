@@ -20,4 +20,6 @@ node scripts/test/admin-only-urls.mjs >"$LOG/adm.log" 2>&1 || { grep -E '^NG' "$
 tail -1 "$LOG/adm.log"
 node scripts/test/sync-time-limit.mjs >"$LOG/lim.log" 2>&1 || { grep -E '^NG' "$LOG/lim.log" >&2; fail "同期の時間の上限"; }
 tail -1 "$LOG/lim.log"
+node scripts/test/sync-speed.mjs >"$LOG/spd.log" 2>&1 || { grep -E '^NG' "$LOG/spd.log" >&2; fail "同期の速さと結果"; }
+grep -E '回目|^省略' "$LOG/spd.log"; tail -1 "$LOG/spd.log"
 echo "OK: check.sh 合格"
