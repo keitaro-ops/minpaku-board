@@ -60,7 +60,7 @@ const PROXY = await new Promise((res) => {
   s.listen(0, "127.0.0.1", () => res(s));
 });
 process.env.DATABASE_URL = `postgres://postgres@127.0.0.1:${PROXY.address().port}/postgres`;
-delete process.env.OPS_CHAT_WEBHOOK;   // 通知を外へ送らない
+delete process.env.OPS_CHAT_WEBHOOK;   // 本物の通知先を使わない（下で手元だけの受け口にする）
 
 const { db } = await import(pathToFileURL(path.join(APP, "lib/db.mjs")).href);
 const syncPath = process.env.SYNC_MODULE ? path.resolve(process.env.SYNC_MODULE) : path.join(APP, "lib/sync.mjs");
@@ -222,6 +222,12 @@ const icalServer = await new Promise((res) => {
   s.listen(0, "127.0.0.1", () => res(s));
 });
 const icalBase = `http://127.0.0.1:${icalServer.address().port}/feed/`;
+// 二重予約の通知は 9:00〜20:00（JST）だけ送られる。昼に回しても夜に回しても結果が変わらないよう、手元だけの受け口に送らせる。
+const chatServer = await new Promise((res) => {
+  const s = http.createServer((req, rsp) => { req.resume(); req.on("end", () => { rsp.writeHead(200); rsp.end("ok"); }); });
+  s.listen(0, "127.0.0.1", () => res(s));
+});
+process.env.OPS_CHAT_WEBHOOK = `http://127.0.0.1:${chatServer.address().port}/`;
 
 await sql`delete from reservations`;
 current = buildFeeds(1);
