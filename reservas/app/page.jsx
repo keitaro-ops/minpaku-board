@@ -1479,8 +1479,7 @@ function Detail({ r, onClose, onToggle, onCheckin, onParking, onParkingContact, 
   const [ad, setAd] = useState(r.adults ?? 0);
   const [ch, setCh] = useState(r.children ?? 0);
   return (
-    <div className="ov" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose}>
         <div className="m-top" style={{ borderColor: block ? "#B6BECB" : pf.bar }}>
           <span className="tag" style={{ background: block ? "#8A94A6" : pf.bar }}>{block ? "ブロック" : pf.label}</span>
           <button className="x" onClick={onClose}>✕</button>
@@ -1591,8 +1590,7 @@ function Detail({ r, onClose, onToggle, onCheckin, onParking, onParkingContact, 
           </>
         )}
         {isAdmin && <button className="m-toggle" onClick={() => onToggle(r)}>{block ? "「予約」に戻す" : "「ブロック」に訂正する"}</button>}
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1612,8 +1610,7 @@ function TagModal({ tags, propTags, props, onClose, saveTags, savePropTags }) {
     savePropTags(pt);
   };
   return (
-    <div className="ov" onClick={onClose}>
-      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} wide>
         <div className="m-top" style={{ borderColor: "#10151D" }}>
           <b>タグ設定（全員共通）</b>
           <button className="x" onClick={onClose}>✕</button>
@@ -1655,8 +1652,7 @@ function TagModal({ tags, propTags, props, onClose, saveTags, savePropTags }) {
             </div>
           ))}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1683,6 +1679,17 @@ function useMobileTopLeft() {
   }, []);
   return st;
 }
+// 窓の共通の枠。PCは中央、スマホは見えている画面の左上（useMobileTopLeft）。新しい窓もこれを使う。
+function Modal({ onClose, wide, maxWidth, children }) {
+  const mobilePos = useMobileTopLeft();
+  return (
+    <div className="ov" onClick={onClose}>
+      <div className={"modal" + (wide ? " wide" : "")} style={{ ...(maxWidth ? { maxWidth } : {}), ...(mobilePos || {}) }} onClick={(e) => e.stopPropagation()}>
+        {children}
+      </div>
+    </div>
+  );
+}
 const OP_GROUPS = [["自主運営", "タフトまたはフライアーツで運営"], ["管理1", "フライアーツのスタッフが運営・フライアーツ管理"], ["管理2", "上記以外の管理"]];
 function OpGroupSelect({ value, onChange, style }) {
   return (
@@ -1693,7 +1700,6 @@ function OpGroupSelect({ value, onChange, style }) {
   );
 }
 function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, onClose, isAdmin, canEditNote, note, address, billerId, billers, onSaveNote, vendors, rates, onSaveRate, showRates, opGroup, onSaveOpGroup, listingUrl, onSaveListing }) {
-  const mobilePos = useMobileTopLeft();
   const [newName, setNewName] = useState(p.name);
   const [listVal, setListVal] = useState(listingUrl || "");
   const [noteVal, setNoteVal] = useState(note || "");
@@ -1705,8 +1711,7 @@ function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, 
   const mapUrl = (a) => /^https?:\/\//i.test(a.trim()) ? a.trim() : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.trim())}`;
   const commit = (nextNote, nextAddr) => { if (nextNote !== (note || "") || nextAddr !== (address || "")) onSaveNote(p.name, nextNote, nextAddr, billerId); };
   return (
-    <div className="ov" onClick={onClose}>
-      <div className="modal" style={{ maxWidth: 440, ...(mobilePos || {}) }} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} maxWidth={440}>
         <div className="m-top" style={{ borderColor: "#10151D" }}>
           <b>物件の情報</b><button className="x" onClick={onClose}>✕</button>
         </div>
@@ -1797,8 +1802,7 @@ function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, 
             <p className="hint2" style={{ marginTop: 8 }}>Airbnb/Bookingや清掃・分割の紐付けも一緒に変わります。既存名にすると統合。</p>
           </>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1815,8 +1819,7 @@ function CleaningModal({ sel, onChange, onSave, onDelete, onClose, vendors, onAd
     setNewV(""); setAdding(false);
   }
   return (
-    <div className="ov" onClick={onClose}>
-      <div className="modal" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} maxWidth={400}>
         <div className="m-top" style={{ borderColor: "#0F766E" }}>
           <span className="tag" style={{ background: "#0F766E" }}>清掃</span>
           {sel.id && <span className={"cstat " + (approved ? "ok" : "pend")}>{approved ? "承認済み" : "申請中"}</span>}
@@ -1865,8 +1868,7 @@ function CleaningModal({ sel, onChange, onSave, onDelete, onClose, vendors, onAd
               : <button className="m-toggle" style={{ marginTop: 0, flex: 1 }} onClick={() => onSave({ ...sel, status: "pending" })}>承認を差し戻す</button>}
           </div>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1880,8 +1882,7 @@ function VendorModal({ vendors, onAdd, onUpdate, onReorder, onClose, title, plac
     onReorder(ids);
   };
   return (
-    <div className="ov" onClick={onClose}>
-      <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+    <Modal onClose={onClose} maxWidth={460}>
         <div className="m-top" style={{ borderColor: "#0F766E" }}>
           <b>{title || "清掃業者マスタ"}</b><button className="x" onClick={onClose}>✕</button>
         </div>
@@ -1903,8 +1904,7 @@ function VendorModal({ vendors, onAdd, onUpdate, onReorder, onClose, title, plac
           {vendors.length === 0 && <span className="muted">業者がまだありません</span>}
         </div>
         <p className="hint2" style={{ marginTop: 10 }}>▲▼で並び替え（単価欄の並びに反映）。アーカイブすると選択肢から外れます（過去の集計は保持）。</p>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
