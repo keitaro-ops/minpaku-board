@@ -357,10 +357,10 @@ export default function Dashboard() {
   }
   async function loadPropNotes() {
     try {
-      const r = await fetch("/api/propnote");
+      const r = await fetch("/api/propnote", { cache: "no-store" });
       if (r.ok) {
         const map = {};
-        (await r.json()).notes.forEach((n) => { map[n.property_name] = { note: n.note || "", address: n.address || "", biller_id: n.biller_id || null }; });
+        (await r.json()).notes.forEach((n) => { map[n.property_name] = { note: n.note || "", address: n.address || "", biller_id: n.biller_id || null, listing_url: n.listing_url || "" }; });
         setPropNotes(map);
       }
     } catch {}
