@@ -365,9 +365,17 @@ export default function Dashboard() {
       }
     } catch {}
   }
+  async function saveListing(name, listing_url) {
+    if (!canEdit) return true;
+    const r = await fetch("/api/propnote", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ property_name: name, listing_url }) });
+    if (!r.ok) { alert((await r.json().catch(() => ({}))).error || "保存できませんでした"); return false; }
+    setPropNotes((m) => ({ ...m, [name]: { ...(m[name] || {}), listing_url } }));
+    return true;
+  }
   async function saveNote(name, note, address, biller_id) {
     if (!canEdit) return;
-    setPropNotes((m) => ({ ...m, [name]: { note, address, biller_id } }));
+    setPropNotes((m) => ({ ...m, [name]: { ...(m[name] || {}), note, address, biller_id } }));
     await fetch("/api/propnote", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ property_name: name, note, address, biller_id }) });
   }
@@ -627,9 +635,17 @@ export default function Dashboard() {
         <div className="mobile-bar">
           <button className="side-toggle" onClick={() => setSideOpen((v) => !v)}>{sideOpen ? "✕ 閉じる" : "☰ フィルター・設定"}</button>
           {!isCleaning && <input className="msearch" placeholder="物件・エリア・タグを検索" value={q} onChange={(e) => setQ(e.target.value)} />}
+          {canEdit && <button className="ghost qbtn" onClick={manualSync} disabled={syncing}>{syncing ? "同期中…" : "今すぐ同期"}</button>}
+          {isAdmin && <a className="ghost qbtn" href="/settings">iCal設定</a>}
         </div>
         <aside className={"side" + (sideOpen ? " open" : "")}>
           {!isCleaning && <input className="search" placeholder="物件・エリア・タグを検索" value={q} onChange={(e) => setQ(e.target.value)} />}
+          {(canEdit || isAdmin) && (
+            <div className="quick-actions">
+              {canEdit && <button className="ghost" onClick={manualSync} disabled={syncing}>{syncing ? "同期中…" : "今すぐ同期"}</button>}
+              {isAdmin && <a className="ghost" href="/settings">物件・iCal設定</a>}
+            </div>
+          )}
           {!isCleaning && (
           <FilterGroup title="サイト">
             {Object.entries(PLATFORMS).map(([k, v]) => (
@@ -700,8 +716,6 @@ export default function Dashboard() {
             <div className="lg-row"><span className="clean-legend" style={{ background: "#7C3AED" }} />清掃予定（外注）</div>
           </div>
           <div className="side-actions">
-            {canEdit && <button className="ghost" onClick={manualSync} disabled={syncing}>{syncing ? "同期中…" : "今すぐ同期"}</button>}
-            {isAdmin && <a className="ghost" href="/settings">物件・iCal設定</a>}
             <button className="ghost" onClick={async () => { await fetch("/api/logout", { method: "POST" }); window.location.href = "/login"; }}>ログアウト</button>
           </div>
         </aside>
@@ -791,7 +805,7 @@ export default function Dashboard() {
         checked={checks.some((c) => c.property_name === cleanSel.property_name && c.date === cleanSel.date)} onToggleCheck={canEdit ? toggleCheck : null} />}
       {vendorModal && <VendorModal vendors={vendors} onAdd={addVendor} onUpdate={updateVendor} onReorder={reorderVendors} onClose={() => setVendorModal(false)} />}
       {billerModal && <VendorModal vendors={billers} onAdd={addBiller} onUpdate={updateBiller} onReorder={reorderBillers} onClose={() => setBillerModal(false)} title="請求先マスタ" placeholder="新しい請求先名" />}
-      {propModal && <PropertyModal p={propModal} tags={tags} propTags={propTags} onToggle={toggleTagForProp} onRename={doRename} onOpenTagModal={() => { setPropModal(null); setTagModal(true); }} onClose={() => setPropModal(null)} isAdmin={isAdmin} canEditNote={canEdit} note={(propNotes[propModal.name] || {}).note || ""} address={(propNotes[propModal.name] || {}).address || ""} billerId={(propNotes[propModal.name] || {}).biller_id || null} billers={billers} onSaveNote={saveNote} vendors={vendors} rates={rates} onSaveRate={saveRate} showRates={canEdit} opGroup={opGroups[propModal.name] || ""} onSaveOpGroup={saveOpGroup} />}
+      {propModal && <PropertyModal p={propModal} tags={tags} propTags={propTags} onToggle={toggleTagForProp} onRename={doRename} onOpenTagModal={() => { setPropModal(null); setTagModal(true); }} onClose={() => setPropModal(null)} isAdmin={isAdmin} canEditNote={canEdit} note={(propNotes[propModal.name] || {}).note || ""} address={(propNotes[propModal.name] || {}).address || ""} billerId={(propNotes[propModal.name] || {}).biller_id || null} billers={billers} onSaveNote={saveNote} vendors={vendors} rates={rates} onSaveRate={saveRate} showRates={canEdit} opGroup={opGroups[propModal.name] || ""} onSaveOpGroup={saveOpGroup} listingUrl={(propNotes[propModal.name] || {}).listing_url || ""} onSaveListing={saveListing} />}
       {tagModal && isAdmin && <TagModal tags={tags} propTags={propTags} props={baseProps} onClose={() => setTagModal(false)}
         saveTags={saveTags} savePropTags={savePropTags} />}
     </div>
@@ -1655,8 +1669,9 @@ function OpGroupSelect({ value, onChange, style }) {
     </select>
   );
 }
-function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, onClose, isAdmin, canEditNote, note, address, billerId, billers, onSaveNote, vendors, rates, onSaveRate, showRates, opGroup, onSaveOpGroup }) {
+function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, onClose, isAdmin, canEditNote, note, address, billerId, billers, onSaveNote, vendors, rates, onSaveRate, showRates, opGroup, onSaveOpGroup, listingUrl, onSaveListing }) {
   const [newName, setNewName] = useState(p.name);
+  const [listVal, setListVal] = useState(listingUrl || "");
   const [noteVal, setNoteVal] = useState(note || "");
   const [addrVal, setAddrVal] = useState(address || "");
   const cur = propTags[p.name] || [];
@@ -1682,6 +1697,15 @@ function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, 
           address ? <a className="m-link" href={mapUrl(address)} target="_blank" rel="noreferrer">🗺️ {address}（地図を開く ↗）</a> : <div style={{ fontSize: 13, color: "#8A94A6" }}>（住所なし）</div>
         )}
         {canEditNote && address && <a className="m-link" href={mapUrl(address)} target="_blank" rel="noreferrer" style={{ marginTop: 4 }}>🗺️ 地図で確認 ↗</a>}
+
+        <div className="m-clean-t" style={{ marginTop: 16 }}>Airbnbのページ（部屋のスタンダードの状態）</div>
+        {canEditNote ? (
+          <input className="m-memo" placeholder="例: https://www.airbnb.jp/rooms/123456789"
+            value={listVal} onChange={(e) => setListVal(e.target.value)}
+            onBlur={async () => { const v = listVal.trim(); if (v !== (listingUrl || "")) { const ok = await onSaveListing(p.name, v); if (!ok) setListVal(listingUrl || ""); } }} />
+        ) : null}
+        {listingUrl ? <a className="m-link" href={listingUrl} target="_blank" rel="noreferrer" style={{ marginTop: canEditNote ? 4 : 0 }}>🏠 Airbnbのページを開く ↗</a>
+          : !canEditNote && <div style={{ fontSize: 13, color: "#8A94A6" }}>（リンクなし）</div>}
 
         <div className="m-clean-t" style={{ marginTop: 16 }}>建物メモ（キーボックス番号など）</div>
         {canEditNote ? (

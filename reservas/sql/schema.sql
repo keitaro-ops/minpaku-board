@@ -275,3 +275,6 @@ create table if not exists reservation_seen (
   cancelled_detected_at timestamptz,
   primary key (platform, res_code)
 );
+
+-- 物件ごとのAirbnbのリスティングのURL（清掃業者にスタンダードの状態を見せるため。全員が見られ、管理者・運用者が入力）2027-01-02
+alter table property_notes add column if not exists listing_url text not null default '';
