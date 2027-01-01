@@ -1,6 +1,6 @@
 "use client";
 import "./globals.css";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 const DAY_MS = 86400000;
 const DAY_W = 46;
@@ -1660,6 +1660,29 @@ function TagModal({ tags, propTags, props, onClose, saveTags, savePropTags }) {
   );
 }
 
+// スマホ（幅820px以下）では、タイムラインがはみ出してページが画面より広くなり、中央寄せの窓が画面の外に出る。
+// 開いた時に見えている範囲（visualViewport）の左上に、画面幅いっぱいで置く。PCは null（今までどおり中央）。2027-01-02
+function useMobileTopLeft() {
+  const [st, setSt] = useState(null);
+  useLayoutEffect(() => {
+    const calc = () => {
+      const vv = window.visualViewport;
+      if (!vv || !window.matchMedia("(max-width:820px)").matches) { setSt(null); return; }
+      const w = document.documentElement.clientWidth; // 端末の幅（はみ出した分を含まない）
+      const k = vv.width / w;                         // 縮小・拡大して見ていても同じ大きさに見せる倍率
+      const gap = 8;
+      setSt({
+        position: "absolute", left: vv.offsetLeft + gap * k, top: vv.offsetTop + gap * k,
+        width: w - gap * 2, maxWidth: "none", maxHeight: vv.height / k - gap * 2,
+        transform: `scale(${k})`, transformOrigin: "0 0",
+      });
+    };
+    calc();
+    window.addEventListener("orientationchange", calc);
+    return () => window.removeEventListener("orientationchange", calc);
+  }, []);
+  return st;
+}
 const OP_GROUPS = [["自主運営", "タフトまたはフライアーツで運営"], ["管理1", "フライアーツのスタッフが運営・フライアーツ管理"], ["管理2", "上記以外の管理"]];
 function OpGroupSelect({ value, onChange, style }) {
   return (
@@ -1670,6 +1693,7 @@ function OpGroupSelect({ value, onChange, style }) {
   );
 }
 function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, onClose, isAdmin, canEditNote, note, address, billerId, billers, onSaveNote, vendors, rates, onSaveRate, showRates, opGroup, onSaveOpGroup, listingUrl, onSaveListing }) {
+  const mobilePos = useMobileTopLeft();
   const [newName, setNewName] = useState(p.name);
   const [listVal, setListVal] = useState(listingUrl || "");
   const [noteVal, setNoteVal] = useState(note || "");
@@ -1682,7 +1706,7 @@ function PropertyModal({ p, tags, propTags, onToggle, onRename, onOpenTagModal, 
   const commit = (nextNote, nextAddr) => { if (nextNote !== (note || "") || nextAddr !== (address || "")) onSaveNote(p.name, nextNote, nextAddr, billerId); };
   return (
     <div className="ov" onClick={onClose}>
-      <div className="modal" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ maxWidth: 440, ...(mobilePos || {}) }} onClick={(e) => e.stopPropagation()}>
         <div className="m-top" style={{ borderColor: "#10151D" }}>
           <b>物件の情報</b><button className="x" onClick={onClose}>✕</button>
         </div>
